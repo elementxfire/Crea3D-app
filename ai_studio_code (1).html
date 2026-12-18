@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <meta name="theme-color" content="#145365" />
+  <title>Crea3D</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon-512.png" />
+  <link rel="apple-touch-icon" href="icon-512.png" />
+  <style>
+    :root{--bg:#f3f5f8;--card:#fff;--teal:#145365;--teal2:#1d7a8c;--orange:#ea6d27;--glt:#e6f6f8;--bd:#dce2ea;--txt:#1f2937;--mut:#6b7280;--r:12px}
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+    header{background:linear-gradient(135deg,#113e4c,#1d7a8c);color:#fff;padding:10px 14px;position:sticky;top:0;z-index:50;box-shadow:0 2px 10px rgba(0,0,0,.15)}
+    .hi{max-width:1180px;margin:0 auto;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+    .bwrap{display:flex;align-items:center;gap:10px}
+    .blogo{width:34px;height:34px;border-radius:8px;object-fit:cover;background:#fff}
+    .brand{font-size:1.15rem;font-weight:800;letter-spacing:.2px}
+    .nav{display:flex;gap:6px;flex-wrap:wrap}
+    .nb{background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.24);padding:7px 11px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.84rem;transition:.2s}
+    .nb.active{background:#fff;color:var(--teal)}
+    .nb.pulse{background:#fde047;color:#1f2937;transform:scale(1.06)}
+    main{max-width:1180px;margin:16px auto;padding:0 12px 44px}
+    .screen{display:none}.screen.active{display:block}
+    .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+    @media(max-width:760px){.grid2{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.04);margin-bottom:14px}
+    h2{font-size:1.08rem;color:var(--teal);margin-bottom:12px}
+    label{display:block;font-size:.76rem;font-weight:700;color:var(--mut);margin-bottom:4px;text-transform:uppercase}
+    input[type=text],input[type=number],input[type=password],select{width:100%;padding:10px 12px;border:1px solid var(--bd);border-radius:8px;font-size:1rem;background:#fff}
+    input[readonly]{background:#f8fafc;color:#334155;font-weight:700}
+    .row{margin-bottom:12px}.c2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.c3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:100%;margin-top:10px}
+    .pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+    .pill{padding:5px 10px;border-radius:999px;border:1px solid var(--bd);background:#f8fafc;font-size:.78rem;font-weight:600;cursor:pointer}
+    .pill.active{background:var(--teal);color:#fff;border-color:var(--teal)}
+    .sw{position:relative}.sib{position:relative}.sib input{padding-right:36px}
+    .cx{position:absolute;right:8px;top:50%;transform:translateY(-50%);background:#e5e7eb;color:#374151;border:none;border-radius:50%;width:24px;height:24px;font-size:.8rem;font-weight:700;cursor:pointer;display:none;align-items:center;justify-content:center}
+    .cx.show{display:flex}
+    .dd{position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid var(--bd);border-radius:10px;margin-top:4px;max-height:260px;overflow-y:auto;box-shadow:0 10px 24px rgba(0,0,0,.16);z-index:40;display:none}
+    .dd.open{display:block}
+    .ddi{display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-bottom:1px solid #f1f5f9}.ddi:hover{background:#f0f9fb}
+    .th{width:42px;height:42px;border-radius:8px;object-fit:cover;background:#eef2f7;display:flex;align-items:center;justify-content:center;font-size:1.2rem;flex-shrink:0}
+    .tg4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+    @media(max-width:480px){.tg4{grid-template-columns:repeat(2,1fr)}}
+    .tb{padding:8px 4px;border:1px solid var(--bd);border-radius:8px;background:#f8fafc;cursor:pointer;text-align:center;font-size:.78rem}
+    .tb strong{display:block;font-size:.92rem;color:var(--teal)}
+    .tb.active{border-color:var(--teal2);background:var(--glt);color:var(--teal)}
+    .badd{width:100%;background:#fff7ed;color:#c2410c;border:1px solid #fdba74;padding:11px;border-radius:10px;font-size:.95rem;font-weight:700;cursor:pointer;margin-bottom:12px}
+    .badd:disabled{opacity:.45;cursor:not-allowed}
+    .cbox{background:#f8fafc;border:1px solid var(--bd);border-radius:10px;padding:10px;margin-bottom:12px;display:none}.cbox.show{display:block}
+    .crow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid #e2e8f0}.crow:last-child{border-bottom:none}
+    .cqb{width:26px;height:26px;border-radius:6px;border:1px solid var(--bd);background:#fff;font-weight:700;cursor:pointer}
+    .pbox{display:flex;flex-direction:column;align-items:center;text-align:center}
+    .limg{width:100%;max-width:380px;height:300px;border-radius:14px;border:2px dashed var(--bd);background:#f8fafc;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;margin-bottom:10px}
+    .limg img{width:100%;height:100%;object-fit:contain;background:#fff}
+    .sp{background:#f8fafc;border:1px solid var(--bd);border-radius:8px;padding:8px 4px}
+    .sp small{display:block;font-size:.68rem;color:var(--mut);text-transform:uppercase}.sp span{font-weight:700;font-size:.88rem}
+    .tot{background:var(--glt);border:1px solid #a5dbe4;color:var(--teal);padding:12px 14px;border-radius:10px;display:flex;justify-content:space-between;align-items:center;font-weight:800;margin-bottom:12px;font-size:1rem}
+    .sok{background:#dcfce7;border:1px solid #86efac;color:#166534;padding:10px 12px;border-radius:8px;font-weight:700;font-size:.88rem;margin-bottom:10px;display:none;text-align:center}
+    .bp{width:100%;background:var(--teal);color:#fff;border:none;padding:14px;font-size:1rem;font-weight:700;border-radius:10px;cursor:pointer}.bp:disabled{opacity:.6;cursor:not-allowed}
+    .bfp{width:100%;background:var(--orange);color:#fff;border:none;padding:13px;font-size:.98rem;font-weight:700;border-radius:10px;cursor:pointer;margin-bottom:12px}
+    .bs{background:#fff;color:var(--teal);border:1px solid var(--bd);padding:7px 12px;border-radius:8px;font-weight:600;cursor:pointer;font-size:.84rem}
+    .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+    @media(max-width:680px){.kpis{grid-template-columns:repeat(2,1fr)}}
+    .kpi{background:#fff;border:1px solid var(--bd);border-radius:var(--r);padding:12px 14px}
+    .kpi small{color:var(--mut);font-weight:700;font-size:.7rem;text-transform:uppercase}.kpi .val{font-size:1.25rem;font-weight:800;color:var(--teal)}
+    .tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}
+    th{background:var(--teal);color:#fff;text-align:left;padding:10px;font-size:.76rem;text-transform:uppercase;white-space:nowrap}
+    td{padding:10px;border-bottom:1px solid #edf2f7;vertical-align:middle}
+    .ss{padding:6px 10px;border-radius:999px;font-weight:700;font-size:.82rem;border:1px solid transparent;width:auto;cursor:pointer}
+    .st-Queued{background:#f1f5f9;color:#475569;border-color:#cbd5e1}
+    .st-Printing{background:#fef3c7;color:#b45309;border-color:#fcd34d}
+    .st-Complete{background:#dbeafe;color:#1d4ed8;border-color:#93c5fd}
+    .st-Delivered{background:#ede9fe;color:#6d28d9;border-color:#c4b5fd}
+    .st-Paid{background:#dcfce7;color:#15803d;border-color:#86efac}
+    .lb{display:flex;gap:6px;margin-bottom:10px}.lb input{font-size:.8rem;background:#f8fafc}
+    .lcard{max-width:400px;margin:32px auto;text-align:center;padding:24px 20px}
+    .lbar{position:fixed;top:0;left:0;right:0;height:3px;background:var(--orange);z-index:200;display:none}.lbar.show{display:block}
+    .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:11px 18px;border-radius:10px;font-weight:600;box-shadow:0 8px 20px rgba(0,0,0,.22);display:none;z-index:150;white-space:nowrap}.toast.show{display:block}
+  </style>
+</head>
+<body>
+<div id="loadingBar" class="lbar"></div>
+<input type="file" id="photoInput" accept="image/*" style="display:none" />
+
+<header>
+  <div class="hi">
+    <div class="bwrap">
+      <img src="icon-512.png" class="blogo" alt="Crea3D" onerror="this.style.display='none'" />
+      <div class="brand" id="appBrand">Crea3D</div>
+    </div>
+    <nav class="nav" id="adminNav" style="display:none;">
+      <button id="tab-orders" class="nb active" onclick="switchTab('orders',this)">Orders (<span id="navOrderCount">0</span>)</button>
+      <button id="tab-past" class="nb" onclick="switchTab('past',this)">Past Sales (<span id="navPastCount">0</span>)</button>
+      <button id="tab-database" class="nb" onclick="switchTab('database',this)">Database (<span id="navDbCount">0</span>)</button>
+      <button id="tab-entry" class="nb" onclick="switchTab('entry',this)">+ New Order</button>
+      <button id="tab-admin" class="nb" onclick="switchTab('admin',this)">Stats &amp; Settings</button>
+      <button class="nb" onclick="loadAll(true)">↻ Sync</button>
+      <button class="nb" onclick="lockAdminNow()">🔒 Lock</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- ADMIN LOGIN WITH NATIVE FINGERPRINT -->
+  <section id="screen-lock" class="screen">
+    <div class="card lcard">
+      <img src="icon-512.png" style="width:74px;height:74px;border-radius:16px;margin-bottom:10px;" alt="Crea3D" onerror="this.style.display='none'" />
+      <h2>Crea3D Admin</h2>
+      <div id="fpLoginWrap" style="display:none;">
+        <button type="button" class="bfp" onclick="unlockWithFingerprint()">👆 Unlock with Fingerprint</button>
+        <div style="font-size:.78rem;color:#6b7280;margin-bottom:10px;">— or enter password —</div>
+      </div>
+      <form onsubmit="handleLoginSubmit(event)">
+        <div class="row">
+          <input id="pwdInput" type="password" placeholder="Admin password" autocomplete="current-password" required />
+        </div>
+        <div id="pwdErr" style="color:#dc2626;font-size:.84rem;font-weight:600;margin-bottom:10px;display:none;">Incorrect password. Try again.</div>
+        <button type="submit" id="unlockBtn" class="bp">Unlock Admin App</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ORDER ENTRY -->
+  <section id="screen-entry" class="screen">
+    <div class="grid2">
+      <div class="card">
+        <h2>Place Your Order</h2>
+        <label>Category</label>
+        <div id="categoryPills" class="pills"></div>
+
+        <div class="row sw">
+          <label>Item Name (tap &amp; type)</label>
+          <div class="sib">
+            <input id="itemSearchInput" type="text" placeholder="Tap to search e.g. Grinch, Spidey, Stitch..." autocomplete="off" />
+            <button type="button" id="clearSearchBtn" class="cx" onclick="clearSelectedItem()">✕</button>
+          </div>
+          <div id="searchDropdown" class="dd"></div>
+        </div>
+
+        <div id="adminPriceTiers" class="row" style="display:none;">
+          <label>Price Tier (Admin)</label>
+          <div class="tg4">
+            <button type="button" class="tb active" data-tier="price" onclick="selectTier('price')">Sale<strong id="tierPriceVal">$0</strong></button>
+            <button type="button" class="tb" data-tier="amigo" onclick="selectTier('amigo')">Amigo<strong id="tierAmigoVal">$0</strong></button>
+            <button type="button" class="tb" data-tier="regular" onclick="selectTier('regular')">Regular<strong id="tierRegularVal">$0</strong></button>
+            <button type="button" class="tb" data-tier="custom" onclick="selectTier('custom')">Custom<strong>Edit</strong></button>
+          </div>
+        </div>
+
+        <div class="c2 row">
+          <div><label>Unit Price ($)</label><input id="orderPrice" type="number" step="0.01" min="0" value="0" readonly /></div>
+          <div><label>Quantity</label><input id="orderQty" type="number" min="1" value="1" /></div>
+        </div>
+
+        <label>Add More Items (Optional)</label>
+        <button type="button" id="addToCartBtn" class="badd" onclick="addToCart()" disabled>+ Add Item to Order</button>
+
+        <div id="cartBox" class="cbox">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label style="margin:0;">Items in This Order (<span id="cartCount">0</span>)</label>
+            <button type="button" style="background:none;border:none;color:#dc2626;font-size:.78rem;font-weight:700;cursor:pointer;" onclick="clearCart()">Clear All</button>
+          </div>
+          <div id="cartList"></div>
+        </div>
+
+        <div class="row">
+          <label>Customer Name / Note</label>
+          <input id="orderNote" type="text" placeholder="Your name or color/note" />
+        </div>
+
+        <div class="tot"><span id="totalLabel">Order Total</span><span id="totalPreview">$0.00</span></div>
+        <div id="submitOkBanner" class="sok"></div>
+        <button id="submitBtn" class="bp" onclick="submitWorkOrder()">Submit Work Order</button>
+      </div>
+
+      <div class="card pbox">
+        <h2 id="previewTitle">Select an Item</h2>
+        <div class="limg" id="largeImageFrame">
+          <img src="icon-512.png" style="width:96px;height:96px;border-radius:20px;opacity:.85;margin-bottom:10px;" alt="" onerror="this.style.display='none'" />
+          <div style="color:#6b7280;font-size:.88rem;padding:0 12px;">Pick an item to see its large picture &amp; print details.</div>
+        </div>
+        <div class="c3">
+          <div class="sp"><small>Size</small><span id="specSize">—</span></div>
+          <div class="sp"><small>Grams</small><span id="specGrams">—</span></div>
+          <div class="sp"><small>Time</small><span id="specTime">—</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ACTIVE ORDERS -->
+  <section id="screen-orders" class="screen">
+    <div class="kpis" style="grid-template-columns:repeat(3,1fr);">
+      <div class="kpi"><small>Active Orders</small><div class="val" id="kpiOrders">0</div></div>
+      <div class="kpi"><small>Open Revenue</small><div class="val" id="kpiRev">$0.00</div></div>
+      <div class="kpi"><small>Complete / Delivered</small><div class="val" id="kpiReady">0 / 0</div></div>
+    </div>
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div>
+          <div class="pills" id="statusFilterPills" style="margin-bottom:4px;">
+            <button class="pill active" onclick="setStatusFilter('All',this)">All</button>
+            <button class="pill" onclick="setStatusFilter('Queued',this)">Queued</button>
+            <button class="pill" onclick="setStatusFilter('Printing',this)">Printing</button>
+            <button class="pill" onclick="setStatusFilter('Complete',this)">Complete</button>
+            <button class="pill" onclick="setStatusFilter('Delivered',this)">Delivered</button>
+          </div>
+          <small id="ordersSheetLabel" style="color:#6b7280;"></small>
+        </div>
+        <input id="orderSearch" type="text" placeholder="Search active orders..." style="width:200px;" oninput="renderOrders()" />
+      </div>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Date</th><th>Pic</th><th>Item &amp; Note</th><th>Qty</th><th>Total</th><th>Status</th><th>Next / Del</th></tr></thead>
+          <tbody id="ordersBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PAST SALES -->
+  <section id="screen-past" class="screen">
+    <div class="kpis" style="grid-template-columns:repeat(3,1fr);">
+      <div class="kpi"><small>Completed Orders</small><div class="val" id="kpiPastOrders">0</div></div>
+      <div class="kpi"><small>Units Sold</small><div class="val" id="kpiPastUnits">0</div></div>
+      <div class="kpi"><small>Paid Revenue</small><div class="val" id="kpiPastRev" style="color:#15803d;">$0.00</div></div>
+    </div>
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div><h2 style="margin:0;">Past Completed Sales (Paid)</h2><small style="color:#6b7280;">Orders marked Paid move here automatically.</small></div>
+        <input id="pastSearch" type="text" placeholder="Search item, note, date..." style="width:220px;" oninput="renderPastSales()" />
+      </div>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Paid Date</th><th>Ordered</th><th>Pic</th><th>Item &amp; Note</th><th>Qty</th><th>Total</th><th>Actions</th></tr></thead>
+          <tbody id="pastBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- DATABASE -->
+  <section id="screen-database" class="screen">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+        <h2 style="margin:0;">Master Item Database</h2>
+        <input id="dbSearch" type="text" placeholder="Search items..." style="width:220px;" oninput="renderDatabase()" />
+      </div>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Pic</th><th>Artículo</th><th>Set Photo</th><th>Category</th><th>Grams</th><th>Sale Price</th></tr></thead>
+          <tbody id="dbBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- STATS & SETTINGS -->
+  <section id="screen-admin" class="screen">
+    <div class="kpis">
+      <div class="kpi"><small>Total Revenue (All)</small><div class="val" id="admRev">$0.00</div></div>
+      <div class="kpi"><small>Total Print Cost</small><div class="val" id="admCost">$0.00</div></div>
+      <div class="kpi"><small>Net Profit (All)</small><div class="val" id="admProfit" style="color:#15803d;">$0.00</div></div>
+      <div class="kpi"><small>Paid / Open</small><div class="val" id="admPaidSplit">$0 / $0</div></div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h2>👆 Fingerprint &amp; Security</h2>
+        <button type="button" id="fpSetupBtn" class="bfp" onclick="enableFingerprint()">👆 Enable Fingerprint Unlock on This Phone</button>
+        <button type="button" id="fpRemoveBtn" class="bs" style="width:100%;margin-bottom:14px;display:none;" onclick="disableFingerprint()">Disable Fingerprint on This Phone</button>
+
+        <label>Customer Order App Link</label>
+        <div class="lb"><input id="customerUrlBox" type="text" readonly /><button type="button" class="bs" onclick="copyLink('customerUrlBox')">Copy</button></div>
+        <label>Admin App Link</label>
+        <div class="lb" style="margin-bottom:14px;"><input id="adminUrlBox" type="text" readonly /><button type="button" class="bs" onclick="copyLink('adminUrlBox')">Copy</button></div>
+
+        <div class="row"><label for="newAdminPass">Change Admin Password</label><input id="newAdminPass" type="password" placeholder="Enter new password" /></div>
+        <button class="bp" onclick="saveNewPassword()">Update Password</button>
+      </div>
+      <div class="card">
+        <h2>All Sales Breakdown by Category</h2>
+        <div class="tw">
+          <table>
+            <thead><tr><th>Category</th><th>Qty</th><th>Revenue</th><th>Profit</th></tr></thead>
+            <tbody id="admCategoryBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+        <h2 style="margin:0;">Item Pricing, Costs &amp; Margins</h2>
+        <input id="admItemSearch" type="text" placeholder="Search item prices..." style="width:220px;" oninput="renderAdminItems()" />
+      </div>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Category</th><th>Item</th><th>Cost</th><th>Amigo</th><th>Regular</th><th>Sale</th><th>Est. Profit</th></tr></thead>
+          <tbody id="admItemsBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>All Sales Cost &amp; Profit Details (Active + Paid)</h2>
+      <div class="tw">
+        <table>
+          <thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Total</th><th>Cost</th><th>Profit</th><th>Status</th></tr></thead>
+          <tbody id="admOrdersBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+// PASTE YOUR GOOGLE APPS SCRIPT /exec URL BELOW:
+const API_URL = "PASTE_YOUR_APPS_SCRIPT_EXEC_URL_HERE";
+
+const params = new URLSearchParams(window.location.search);
+const IS_ADMIN_APP = (params.get("mode") || "").toLowerCase() === "admin";
+const STATUS_FLOW = ["Queued","Printing","Complete","Delivered","Paid"];
+const ICONS = {"Xmas":"🎄","Pokemon":"⚡","BBBW":"🧴","Snoopy":"🐶","Sports":"🏈","TV":"🎬","Plants":"🪴","Marvel":"🦸","Hello Kitty & Friends":"🎀","Disney":"✨","Animals":"🦎"};
+
+let items=[],orders=[],pastSales=[],orderCart=[];
+let selectedItem=null,selectedCategory="All",statusFilter="All",uploadTarget=null,sessionPassword="",isUnlocked=false;
+
+if("serviceWorker" in navigator){navigator.serviceWorker.register("./sw.js").catch(()=>{});}
+
+function setLoading(on){document.getElementById("loadingBar").classList.toggle("show",on);}
+function fmt(n){return "$"+Number(n||0).toFixed(2);}
+function esc(s){return String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));}
+function toast(msg){const el=document.getElementById("toast");el.textContent=msg;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),2600);}
+function imgTag(url,cls,alt=""){const m=String(url||"").match(/\/d\/([a-zA-Z0-9_-]+)/);const fb=m?`https://drive.google.com/thumbnail?id=${m[1]}&sz=w900`:"";const oe=fb?`onerror="if(!this.dataset.fb){this.dataset.fb=1;this.src='${fb}';}"`:"";return `<img class="${cls}" src="${esc(url)}" ${oe} alt="${esc(alt)}" />`;}
+
+async function apiCall(action, data = {}) {
+  if(!API_URL || API_URL.includes("PASTE_YOUR")) throw new Error("Paste your Apps Script /exec URL into API_URL in index.html first.");
+  const resp = await fetch(API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action, ...data })
+  });
+  const text = await resp.text();
+  let json;
+  try { json = JSON.parse(text); }
+  catch(e){ throw new Error("Server did not return JSON. Make sure 'Who has access' is set to 'Anyone' in Apps Script Deploy -> Manage deployments."); }
+  if(!json.ok) throw new Error(json.error || "Request failed");
+  return json.result;
+}
+
+/* ---------- REAL FINGERPRINT (WEBAUTHN) ---------- */
+function toB64(u8){let s="";u8.forEach(b=>s+=String.fromCharCode(b));return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
+function fromB64(s){s=s.replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;}
+
+function refreshFpButtons(){
+  const hasBio = !!(localStorage.getItem("crea3d_bio_id") && localStorage.getItem("crea3d_bio_k"));
+  document.getElementById("fpLoginWrap").style.display = hasBio ? "block" : "none";
+  document.getElementById("fpRemoveBtn").style.display = hasBio ? "block" : "none";
+  document.getElementById("fpSetupBtn").textContent = hasBio ? "👆 Re-Register Fingerprint on This Phone" : "👆 Enable Fingerprint Unlock on This Phone";
+}
+
+async function enableFingerprint(){
+  if(!window.PublicKeyCredential) return alert("Fingerprint authentication is not supported in this browser.");
+  try{
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const userId = crypto.getRandomValues(new Uint8Array(16));
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge,
+        rp: { name: "Crea3D Admin" },
+        user: { id: userId, name: "Crea3D-Admin", displayName: "Crea3D Admin" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
+        timeout: 60000
+      }
+    });
+    localStorage.setItem("crea3d_bio_id", toB64(new Uint8Array(cred.rawId)));
+    localStorage.setItem("crea3d_bio_k", btoa(unescape(encodeURIComponent(sessionPassword))));
+    refreshFpButtons();
+    toast("Fingerprint unlock enabled!");
+  }catch(err){
+    alert("Fingerprint setup cancelled or failed: " + err.message);
+  }
+}
+
+async function unlockWithFingerprint(){
+  const id = localStorage.getItem("crea3d_bio_id");
+  const k = localStorage.getItem("crea3d_bio_k");
+  if(!id || !k) return;
+  try{
+    await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        allowCredentials: [{ type: "public-key", id: fromB64(id) }],
+        userVerification: "required",
+        timeout: 60000
+      }
+    });
+    const pwd = decodeURIComponent(escape(atob(k)));
+    await doUnlock(pwd);
+  }catch(err){
+    if(err.name !== "NotAllowedError") alert("Fingerprint error: " + err.message);
+  }
+}
+
+function disableFingerprint(){
+  localStorage.removeItem("crea3d_bio_id");
+  localStorage.removeItem("crea3d_bio_k");
+  refreshFpButtons();
+  toast("Fingerprint disabled on this phone");
+}
+
+function copyLink(id){
+  const inp=document.getElementById(id);if(!inp||!inp.value)return;inp.select();
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(inp.value).then(()=>toast("Link copied!"));
+  else{document.execCommand("copy");toast("Link copied!");}
+}
+
+function initApp(){
+  const baseUrl = window.location.origin + window.location.pathname;
+  document.getElementById("customerUrlBox").value = baseUrl;
+  document.getElementById("adminUrlBox").value = baseUrl + "?mode=admin";
+  if(IS_ADMIN_APP){
+    document.title="Crea3D — Admin";
+    document.getElementById("appBrand").textContent="Crea3D — Admin";
+    document.getElementById("adminPriceTiers").style.display="block";
+    document.getElementById("orderPrice").removeAttribute("readonly");
+    document.getElementById("screen-lock").classList.add("active");
+    refreshFpButtons();
+  }else{
+    document.title="Crea3D — Order";
+    document.getElementById("appBrand").textContent="Crea3D — Order";
+    document.getElementById("screen-entry").classList.add("active");
+    loadAll(false);
+  }
+}
+
+function handleLoginSubmit(e){e.preventDefault();doUnlock(document.getElementById("pwdInput").value);}
+
+async function doUnlock(attempt){
+  const btn=document.getElementById("unlockBtn");
+  btn.disabled=true;btn.textContent="Unlocking...";
+  document.getElementById("pwdErr").style.display="none";
+  setLoading(true);
+  try{
+    const res = await apiCall("unlockAdminApp", { password: attempt });
+    if(res && res.ok){
+      isUnlocked=true;sessionPassword=attempt;
+      document.getElementById("adminNav").style.display="flex";
+      applyAdminData(res.data);
+      refreshFpButtons();
+      switchTab("orders",document.getElementById("tab-orders"));
+      toast("Admin unlocked!");
+    }else{
+      document.getElementById("pwdErr").style.display="block";
+    }
+  }catch(err){alert("Login error: "+err.message);}
+  finally{btn.disabled=false;btn.textContent="Unlock Admin App";setLoading(false);}
+}
+
+function lockAdminNow(){
+  isUnlocked=false;sessionPassword="";items=[];orders=[];pastSales=[];
+  document.getElementById("adminNav").style.display="none";
+  document.querySelectorAll(".screen").forEach(s=>s.classList.remove("active"));
+  document.getElementById("screen-lock").classList.add("active");
+  document.getElementById("pwdInput").value="";
+  refreshFpButtons();toast("Admin locked");
+}
+
+async function saveNewPassword(){
+  const np=document.getElementById("newAdminPass").value.trim();
+  if(!np)return alert("Enter a new password first.");
+  setLoading(true);
+  try{
+    await apiCall("changeAdminPassword", { currentPassword: sessionPassword, newPassword: np });
+    sessionPassword=np;
+    if(localStorage.getItem("crea3d_bio_id")) localStorage.setItem("crea3d_bio_k", btoa(unescape(encodeURIComponent(np))));
+    document.getElementById("newAdminPass").value="";
+    toast("Password updated!");
+  }catch(err){alert(err.message);}
+  finally{setLoading(false);}
+}
+
+function switchTab(name,btn){
+  document.querySelectorAll(".screen").forEach(s=>s.classList.remove("active"));
+  document.getElementById("screen-"+name).classList.add("active");
+  document.querySelectorAll(".nb").forEach(b=>b.classList.remove("active"));
+  if(btn)btn.classList.add("active");
+  if(name==="orders")renderOrders();
+  if(name==="past")renderPastSales();
+  if(name==="database")renderDatabase();
+  if(name==="admin")renderAdmin();
+}
+
+function applyAdminData(data){
+  items=data.items||[];orders=data.orders||[];pastSales=data.pastSales||[];
+  document.getElementById("navOrderCount").textContent=orders.length;
+  document.getElementById("navPastCount").textContent=pastSales.length;
+  document.getElementById("navDbCount").textContent=items.length;
+  if(data.salesSheetName)document.getElementById("ordersSheetLabel").textContent="Active tab: "+data.salesSheetName+" (Paid moves to Past Sales)";
+  renderCategoryPills();
+  if(selectedItem){
+    const ref=items.find(i=>i.name===selectedItem.name&&i.category===selectedItem.category);
+    if(ref)chooseItem(ref.rowNumber);else clearSelectedItem();
+  }
+  renderOrders();renderPastSales();renderDatabase();renderAdmin();
+}
+
+async function loadAll(showMsg){
+  setLoading(true);
+  try{
+    if(IS_ADMIN_APP){
+      if(!isUnlocked)return;
+      const data = await apiCall("getAdminData", { password: sessionPassword });
+      applyAdminData(data);
+      if(showMsg)toast("Synced with Google Sheet");
+    }else{
+      const data = await apiCall("getPublicCatalog");
+      items=data.items||[];renderCategoryPills();
+    }
+  }catch(err){alert("Sync error: "+err.message);}
+  finally{setLoading(false);}
+}
+
+function renderCategoryPills(){
+  const cats=["All",...new Set(items.map(i=>i.category))];
+  document.getElementById("categoryPills").innerHTML=cats.map(c=>`<button type="button" class="pill ${c===selectedCategory?'active':''}" onclick="setCategory('${esc(c)}')">${esc(c)}</button>`).join("");
+}
+
+function setCategory(cat){
+  selectedCategory=cat;renderCategoryPills();
+  renderDropdown(document.getElementById("itemSearchInput").value);
+  document.getElementById("searchDropdown").classList.add("open");
+}
+
+function renderDropdown(q=""){
+  const term=q.trim().toLowerCase();
+  const list=items.filter(i=>(selectedCategory==="All"||i.category===selectedCategory)&&(!term||i.name.toLowerCase().includes(term)||i.category.toLowerCase().includes(term)));
+  const dd=document.getElementById("searchDropdown");
+  if(!list.length){dd.innerHTML=`<div class="ddi" style="color:#6b7280">No matching items</div>`;return;}
+  dd.innerHTML=list.map(it=>{
+    const th=it.photoUrl?imgTag(it.photoUrl,"th"):`<div class="th">${ICONS[it.category]||"🧊"}</div>`;
+    return `<div class="ddi" onclick="chooseItem(${it.rowNumber})">${th}<div><div style="font-weight:700">${esc(it.name)}</div><div style="font-size:.78rem;color:#6b7280;">${esc(it.category)} • ${fmt(it.price)}</div></div></div>`;
+  }).join("");
+}
+
+function chooseItem(rowNumber){
+  selectedItem=items.find(i=>i.rowNumber===rowNumber);if(!selectedItem)return;
+  document.getElementById("itemSearchInput").value=selectedItem.name;
+  document.getElementById("clearSearchBtn").classList.add("show");
+  document.getElementById("searchDropdown").classList.remove("open");
+  if(IS_ADMIN_APP){
+    document.getElementById("tierPriceVal").textContent=fmt(selectedItem.price);
+    document.getElementById("tierAmigoVal").textContent=fmt(selectedItem.amigo);
+    document.getElementById("tierRegularVal").textContent=fmt(selectedItem.regular);
+    selectTier("price");
+  }else{document.getElementById("orderPrice").value=Number(selectedItem.price||0).toFixed(2);}
+  document.getElementById("previewTitle").textContent=selectedItem.name;
+  document.getElementById("specSize").textContent=selectedItem.size||"—";
+  document.getElementById("specGrams").textContent=selectedItem.grams||"—";
+  document.getElementById("specTime").textContent=selectedItem.time||"—";
+  document.getElementById("addToCartBtn").disabled=false;
+  renderLargeImage(selectedItem);updateTotalPreview();
+}
+
+function clearSelectedItem(){
+  selectedItem=null;
+  document.getElementById("itemSearchInput").value="";
+  document.getElementById("clearSearchBtn").classList.remove("show");
+  document.getElementById("searchDropdown").classList.remove("open");
+  if(IS_ADMIN_APP){document.getElementById("tierPriceVal").textContent="$0";document.getElementById("tierAmigoVal").textContent="$0";document.getElementById("tierRegularVal").textContent="$0";}
+  document.getElementById("orderPrice").value=0;document.getElementById("orderQty").value=1;
+  document.getElementById("previewTitle").textContent="Select an Item";
+  document.getElementById("specSize").textContent="—";document.getElementById("specGrams").textContent="—";document.getElementById("specTime").textContent="—";
+  document.getElementById("addToCartBtn").disabled=true;
+  document.getElementById("largeImageFrame").innerHTML=`<img src="icon-512.png" style="width:96px;height:96px;border-radius:20px;opacity:.85;margin-bottom:10px;" alt="" onerror="this.style.display='none'" /><div style="color:#6b7280;font-size:.88rem;padding:0 12px;">Pick an item to see its large picture &amp; print details.</div>`;
+  updateTotalPreview();
+}
+
+function renderLargeImage(it){
+  const f=document.getElementById("largeImageFrame");
+  f.innerHTML=it.photoUrl?imgTag(it.photoUrl,"",it.name):`<div style="font-size:4.2rem;">${ICONS[it.category]||"🧊"}</div><div style="color:#6b7280;font-size:.86rem;padding:0 14px;"><strong>${esc(it.name)}</strong><br>Preview photo not added yet.</div>`;
+}
+
+function selectTier(tier){
+  document.querySelectorAll(".tb").forEach(b=>b.classList.toggle("active",b.dataset.tier===tier));
+  if(!selectedItem||tier==="custom")return;
+  document.getElementById("orderPrice").value=Number(selectedItem[tier]||0).toFixed(2);
+  updateTotalPreview();
+}
+
+function addToCart(){
+  if(!selectedItem)return;
+  const qty=Math.max(1,parseInt(document.getElementById("orderQty").value)||1);
+  const up=parseFloat(document.getElementById("orderPrice").value)||0;
+  const ex=orderCart.find(c=>c.itemName===selectedItem.name&&c.unitPrice===up);
+  if(ex)ex.qty+=qty;
+  else orderCart.push({itemName:selectedItem.name,category:selectedItem.category,photoUrl:selectedItem.photoUrl||"",unitPrice:up,cost:Number(selectedItem.cost||0),qty:qty});
+  const nm=selectedItem.name;clearSelectedItem();renderCart();toast(`Added "${nm}" to order`);
+}
+
+function changeCartQty(i,d){if(!orderCart[i])return;orderCart[i].qty+=d;if(orderCart[i].qty<=0)orderCart.splice(i,1);renderCart();}
+function clearCart(){orderCart=[];renderCart();}
+
+function renderCart(){
+  const box=document.getElementById("cartBox"),list=document.getElementById("cartList");
+  const units=orderCart.reduce((s,c)=>s+c.qty,0);document.getElementById("cartCount").textContent=units;
+  if(!orderCart.length){box.classList.remove("show");list.innerHTML="";}
+  else{
+    box.classList.add("show");
+    list.innerHTML=orderCart.map((c,i)=>{
+      const th=c.photoUrl?imgTag(c.photoUrl,"th"):`<div class="th">${ICONS[c.category]||"🧊"}</div>`;
+      return `<div class="crow"><div style="display:flex;align-items:center;gap:8px;min-width:0;">${th}<div style="min-width:0;"><div style="font-weight:700;font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.itemName)}</div><div style="font-size:.75rem;color:#6b7280;">${fmt(c.unitPrice)} each</div></div></div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;"><button type="button" class="cqb" onclick="changeCartQty(${i},-1)">−</button><strong style="min-width:18px;text-align:center;">${c.qty}</strong><button type="button" class="cqb" onclick="changeCartQty(${i},1)">+</button><strong style="min-width:58px;text-align:right;">${fmt(c.unitPrice*c.qty)}</strong></div></div>`;
+    }).join("");
+  }
+  updateTotalPreview();
+}
+
+function updateTotalPreview(){
+  const p=parseFloat(document.getElementById("orderPrice").value)||0,q=parseInt(document.getElementById("orderQty").value)||1,btn=document.getElementById("submitBtn");
+  if(orderCart.length>0){
+    const sum=orderCart.reduce((s,c)=>s+(c.unitPrice*c.qty),0),cnt=orderCart.reduce((s,c)=>s+c.qty,0);
+    document.getElementById("totalLabel").textContent=`Order Total (${cnt} item${cnt>1?"s":""})`;
+    document.getElementById("totalPreview").textContent=fmt(sum);
+    btn.textContent=`Submit Work Order (${cnt} items — ${fmt(sum)})`;
+  }else{
+    document.getElementById("totalLabel").textContent="Order Total";
+    document.getElementById("totalPreview").textContent=fmt(p*q);
+    btn.textContent="Submit Work Order";
+  }
+}
+
+async function submitWorkOrder(){
+  let toSend=orderCart.map(c=>({...c}));
+  if(selectedItem){
+    const qty=Math.max(1,parseInt(document.getElementById("orderQty").value)||1);
+    const up=parseFloat(document.getElementById("orderPrice").value)||0;
+    const obj={itemName:selectedItem.name,category:selectedItem.category,photoUrl:selectedItem.photoUrl||"",unitPrice:up,cost:Number(selectedItem.cost||0),qty:qty};
+    if(toSend.length===0)toSend.push(obj);
+    else if(confirm(`Include "${selectedItem.name}" (${qty}x) in this order too?`)){
+      const ex=toSend.find(c=>c.itemName===obj.itemName&&c.unitPrice===obj.unitPrice);
+      if(ex)ex.qty+=qty;else toSend.push(obj);
+    }
+  }
+  if(!toSend.length)return alert("Please select an item first.");
+  const btn=document.getElementById("submitBtn"),ok=document.getElementById("submitOkBanner");
+  ok.style.display="none";btn.disabled=true;btn.textContent="Submitting Order...";setLoading(true);
+  try{
+    const res = await apiCall("submitOrderBatch", {
+      payload: { items: toSend, note: document.getElementById("orderNote").value.trim(), status: "Queued", adminPassword: IS_ADMIN_APP ? sessionPassword : "" }
+    });
+    orderCart=[];document.getElementById("orderNote").value="";clearSelectedItem();renderCart();
+    const tag=res.workOrderTag?` (${res.workOrderTag})`:"";
+    const cnt=toSend.length>1?`${toSend.length} items`:`"${toSend[0].itemName}"`;
+    if(IS_ADMIN_APP && res.orders){
+      applyAdminData(res);
+      const ob=document.getElementById("tab-orders");ob.classList.add("pulse");setTimeout(()=>ob.classList.remove("pulse"),1400);
+      ok.textContent=`✓ Work Order${tag} added: ${cnt}! Active orders: ${res.orders.length}.`;
+    }else{
+      ok.textContent=`✓ Thank you! Your order${tag} (${cnt}) has been submitted.`;
+    }
+    ok.style.display="block";toast("Order submitted!");
+  }catch(err){alert("Submit failed: "+err.message);}
+  finally{btn.disabled=false;updateTotalPreview();setLoading(false);}
+}
+
+function triggerPhotoUpload(rowNumber){uploadTarget=items.find(i=>i.rowNumber===rowNumber);if(uploadTarget)document.getElementById("photoInput").click();}
+document.getElementById("photoInput").addEventListener("change",e=>{
+  const file=e.target.files[0];if(!file||!uploadTarget)return;
+  const tc={...uploadTarget};setLoading(true);toast("Uploading photo for "+tc.name+"...");
+  const r=new FileReader();
+  r.onload=ev=>{
+    const img=new Image();
+    img.onload=async()=>{
+      const max=900;let w=img.width,h=img.height;
+      if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max;}else{w=Math.round(w*max/h);h=max;}}
+      const c=document.createElement("canvas");c.width=w;c.height=h;c.getContext("2d").drawImage(img,0,0,w,h);
+      try{
+        const d = await apiCall("uploadItemPhoto", { password: sessionPassword, rowNumber: tc.rowNumber, itemName: tc.name, itemCategory: tc.category, base64DataUrl: c.toDataURL("image/jpeg",.82) });
+        applyAdminData(d);toast("Saved photo for "+tc.name+"!");
+      }catch(err){alert("Photo upload error: "+err.message);}
+      finally{setLoading(false);}
+    };
+    img.src=ev.target.result;
+  };
+  r.readAsDataURL(file);e.target.value="";
+});
+
+function setStatusFilter(st,btn){statusFilter=st;document.querySelectorAll("#statusFilterPills .pill").forEach(p=>p.classList.remove("active"));btn.classList.add("active");renderOrders();}
+
+function renderOrders(){
+  const q=(document.getElementById("orderSearch").value||"").toLowerCase();
+  let rev=0,cc=0,dc=0;orders.forEach(o=>{rev+=o.price;if(o.status==="Complete")cc++;if(o.status==="Delivered")dc++;});
+  document.getElementById("kpiOrders").textContent=orders.length;document.getElementById("kpiRev").textContent=fmt(rev);document.getElementById("kpiReady").textContent=`${cc} / ${dc}`;
+  const vis=orders.filter(o=>(statusFilter==="All"||o.status===statusFilter)&&(!q||o.name.toLowerCase().includes(q)||(o.note||"").toLowerCase().includes(q)));
+  const tb=document.getElementById("ordersBody");
+  if(!vis.length){tb.innerHTML=`<tr><td colspan="7" style="text-align:center;color:#6b7280;padding:24px;">No active orders matching filter.</td></tr>`;return;}
+  tb.innerHTML=vis.map(o=>{
+    const th=o.photoUrl?imgTag(o.photoUrl,"th"):`<div class="th">${ICONS[o.category]||"🧊"}</div>`;
+    const ni=STATUS_FLOW.indexOf(o.status)+1;
+    const nb=ni>0&&ni<STATUS_FLOW.length?`<button class="bs" style="padding:4px 8px;font-size:.75rem;" onclick="changeStatus(${o.rowNumber},'${STATUS_FLOW[ni]}')">→ ${STATUS_FLOW[ni]}</button>`:"";
+    return `<tr><td style="white-space:nowrap;">${esc(o.date)}</td><td>${th}</td><td><strong>${esc(o.name)}</strong>${o.note?`<div style="font-size:.78rem;color:#6b7280;">${esc(o.note)}</div>`:""}</td><td>${o.qty}</td><td><strong>${fmt(o.price)}</strong></td><td><select class="ss st-${esc(o.status)}" onchange="changeStatus(${o.rowNumber},this.value)">${STATUS_FLOW.map(s=>`<option value="${s}" ${s===o.status?"selected":""}>${s}</option>`).join("")}</select></td><td style="white-space:nowrap;">${nb}<button style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:1rem;margin-left:4px;" onclick="removeOrder(${o.rowNumber},${JSON.stringify(o.name).replace(/"/g,'&quot;')})">✕</button></td></tr>`;
+  }).join("");
+}
+
+async function changeStatus(rowNumber,newStatus){
+  setLoading(true);
+  try{
+    const d = await apiCall("updateOrderStatus", { password: sessionPassword, rowNumber, newStatus });
+    applyAdminData(d);
+    if(newStatus==="Paid"||d.movedToPast){const pb=document.getElementById("tab-past");pb.classList.add("pulse");setTimeout(()=>pb.classList.remove("pulse"),1400);toast("Marked Paid → Moved to Past Sales!");}
+    else toast("Updated → "+newStatus);
+  }catch(err){alert(err.message);}
+  finally{setLoading(false);}
+}
+
+async function removeOrder(rowNumber,itemName){
+  if(!confirm(`Delete active order for "${itemName}"?`))return;
+  setLoading(true);
+  try{const d=await apiCall("deleteOrderRow",{password:sessionPassword,rowNumber,expectedName:itemName});applyAdminData(d);toast("Order deleted");}
+  catch(err){alert(err.message);}finally{setLoading(false);}
+}
+
+function renderPastSales(){
+  const q=(document.getElementById("pastSearch").value||"").toLowerCase();
+  let rev=0,units=0;pastSales.forEach(p=>{rev+=p.price;units+=p.qty;});
+  document.getElementById("kpiPastOrders").textContent=pastSales.length;document.getElementById("kpiPastUnits").textContent=units;document.getElementById("kpiPastRev").textContent=fmt(rev);
+  const vis=pastSales.filter(p=>!q||p.name.toLowerCase().includes(q)||(p.note||"").toLowerCase().includes(q)||(p.paidDate||"").toLowerCase().includes(q)||(p.date||"").toLowerCase().includes(q));
+  const tb=document.getElementById("pastBody");
+  if(!vis.length){tb.innerHTML=`<tr><td colspan="7" style="text-align:center;color:#6b7280;padding:24px;">No completed paid sales yet.</td></tr>`;return;}
+  tb.innerHTML=vis.map(p=>{
+    const th=p.photoUrl?imgTag(p.photoUrl,"th"):`<div class="th">${ICONS[p.category]||"🧊"}</div>`;
+    return `<tr><td style="white-space:nowrap;"><strong>${esc(p.paidDate)}</strong></td><td style="white-space:nowrap;color:#6b7280;">${esc(p.date||"—")}</td><td>${th}</td><td><strong>${esc(p.name)}</strong>${p.note?`<div style="font-size:.78rem;color:#6b7280;">${esc(p.note)}</div>`:""}</td><td>${p.qty}</td><td><strong style="color:#15803d;">${fmt(p.price)}</strong></td><td style="white-space:nowrap;"><button class="bs" style="padding:4px 8px;font-size:.75rem;" onclick="reopenSale(${p.rowNumber},${JSON.stringify(p.name).replace(/"/g,'&quot;')})">↩ Reopen</button><button style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:1rem;margin-left:4px;" onclick="removePastSale(${p.rowNumber},${JSON.stringify(p.name).replace(/"/g,'&quot;')})">✕</button></td></tr>`;
+  }).join("");
+}
+
+async function reopenSale(rowNumber,itemName){
+  if(!confirm(`Move "${itemName}" back to Active Orders?`))return;
+  setLoading(true);
+  try{const d=await apiCall("reopenPastSale",{password:sessionPassword,rowNumber,expectedName:itemName});applyAdminData(d);toast("Moved back to Active Orders");}
+  catch(err){alert(err.message);}finally{setLoading(false);}
+}
+
+async function removePastSale(rowNumber,itemName){
+  if(!confirm(`Delete "${itemName}" from Past Sales?`))return;
+  setLoading(true);
+  try{const d=await apiCall("deletePastSaleRow",{password:sessionPassword,rowNumber,expectedName:itemName});applyAdminData(d);toast("Past sale deleted");}
+  catch(err){alert(err.message);}finally{setLoading(false);}
+}
+
+function renderDatabase(){
+  const q=(document.getElementById("dbSearch").value||"").toLowerCase();
+  const list=items.filter(i=>!q||i.name.toLowerCase().includes(q)||i.category.toLowerCase().includes(q));
+  document.getElementById("dbBody").innerHTML=list.map(i=>{
+    const th=i.photoUrl?imgTag(i.photoUrl,"th"):`<div class="th">${ICONS[i.category]||"🧊"}</div>`;
+    return `<tr><td>${th}</td><td><strong>${esc(i.name)}</strong></td><td><button class="bs" style="padding:5px 9px;font-size:.78rem;" onclick="triggerPhotoUpload(${i.rowNumber})">📷</button></td><td>${esc(i.category)}</td><td>${esc(i.grams||"—")}</td><td><strong>${fmt(i.price)}</strong></td></tr>`;
+  }).join("");
+}
+
+function renderAdmin(){
+  const all=[...orders,...pastSales];let rev=0,prof=0,paid=0,open=0;const byCat={};
+  all.forEach(o=>{rev+=o.price;prof+=o.profit;if(o.status==="Paid")paid+=o.price;else open+=o.price;const c=o.category||"Other";if(!byCat[c])byCat[c]={q:0,r:0,p:0};byCat[c].q+=o.qty;byCat[c].r+=o.price;byCat[c].p+=o.profit;});
+  document.getElementById("admRev").textContent=fmt(rev);document.getElementById("admCost").textContent=fmt(rev-prof);document.getElementById("admProfit").textContent=fmt(prof);document.getElementById("admPaidSplit").textContent=`${fmt(paid)} / ${fmt(open)}`;
+  document.getElementById("admCategoryBody").innerHTML=Object.entries(byCat).sort((a,b)=>b[1].r-a[1].r).map(([c,s])=>`<tr><td><strong>${esc(c)}</strong></td><td>${s.q}</td><td>${fmt(s.r)}</td><td style="color:#15803d;font-weight:700;">${fmt(s.p)}</td></tr>`).join("");
+  renderAdminItems();
+  document.getElementById("admOrdersBody").innerHTML=all.map(o=>`<tr><td style="white-space:nowrap;">${esc(o.paidDate||o.date)}</td><td><strong>${esc(o.name)}</strong></td><td>${o.qty}</td><td>${fmt(o.price)}</td><td>${fmt(o.price-o.profit)}</td><td style="color:#15803d;font-weight:700;">${fmt(o.profit)}</td><td><span class="ss st-${esc(o.status)}">${esc(o.status)}</span></td></tr>`).join("");
+}
+
+function renderAdminItems(){
+  const q=(document.getElementById("admItemSearch").value||"").toLowerCase();
+  const list=items.filter(i=>!q||i.name.toLowerCase().includes(q)||i.category.toLowerCase().includes(q));
+  document.getElementById("admItemsBody").innerHTML=list.map(i=>`<tr><td>${esc(i.category)}</td><td><strong>${esc(i.name)}</strong></td><td>${fmt(i.cost)}</td><td>${fmt(i.amigo)}</td><td>${fmt(i.regular)}</td><td><strong>${fmt(i.price)}</strong></td><td style="color:#15803d;font-weight:700;">${fmt(i.price-i.cost)}</td></tr>`).join("");
+}
+
+const sInput=document.getElementById("itemSearchInput");
+sInput.addEventListener("focus",()=>{renderDropdown(sInput.value);document.getElementById("searchDropdown").classList.add("open");});
+sInput.addEventListener("input",()=>{document.getElementById("clearSearchBtn").classList.toggle("show",sInput.value.length>0);renderDropdown(sInput.value);document.getElementById("searchDropdown").classList.add("open");});
+document.addEventListener("click",e=>{if(!e.target.closest(".sw")&&!e.target.closest("#categoryPills"))document.getElementById("searchDropdown").classList.remove("open");});
+document.getElementById("orderPrice").addEventListener("input",()=>{if(IS_ADMIN_APP)selectTier("custom");updateTotalPreview();});
+document.getElementById("orderQty").addEventListener("input",updateTotalPreview);
+
+initApp();
+</script>
+</body>
+</html>
