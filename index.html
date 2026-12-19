@@ -68,6 +68,7 @@
     .tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}
     th{background:var(--teal);color:#fff;text-align:left;padding:10px;font-size:.76rem;text-transform:uppercase;white-space:nowrap}
     td{padding:10px;border-bottom:1px solid #edf2f7;vertical-align:middle}
+    .grp-row td{background:#eef4f7;color:var(--teal);font-weight:800;font-size:.75rem;text-transform:uppercase;letter-spacing:.6px;padding:7px 10px;border-top:2px solid #d4e3ea;border-bottom:1px solid #d4e3ea}
     .ss{padding:6px 10px;border-radius:999px;font-weight:700;font-size:.82rem;border:1px solid transparent;width:auto;cursor:pointer}
     .st-Queued{background:#f1f5f9;color:#475569;border-color:#cbd5e1}
     .st-Printing{background:#fef3c7;color:#b45309;border-color:#fcd34d}
@@ -315,6 +316,7 @@ const API_URL = "https://script.google.com/macros/s/AKfycbwZPw8mBRlTYUOD8ipa_pZz
 const params = new URLSearchParams(window.location.search);
 const IS_ADMIN_APP = (params.get("mode") || "").toLowerCase() === "admin";
 const STATUS_FLOW = ["Queued","Printing","Complete","Delivered","Paid"];
+const STATUS_RANK = { "Queued": 1, "Printing": 2, "Complete": 3, "Delivered": 4, "Paid": 5 };
 const ICONS = {"Xmas":"🎄","Pokemon":"⚡","BBBW":"🧴","Snoopy":"🐶","Sports":"🏈","TV":"🎬","Plants":"🪴","Marvel":"🦸","Hello Kitty & Friends":"🎀","Disney":"✨","Animals":"🦎"};
 
 let items=[],orders=[],pastSales=[],orderCart=[];
@@ -443,7 +445,6 @@ async function doUnlock(attempt){
   let cachedAdmin = null;
   try{ cachedAdmin = JSON.parse(localStorage.getItem("crea3d_admin_cache") || "null"); }catch(e){}
 
-  // INSTANT UNLOCK if verified locally before, then refresh silently in background!
   if(savedHash && savedHash === h && cachedAdmin){
     isUnlocked=true;sessionPassword=attempt;
     document.getElementById("adminNav").style.display="flex";
@@ -466,7 +467,6 @@ async function doUnlock(attempt){
     return;
   }
 
-  // First-time online unlock on this device
   btn.disabled=true;btn.textContent="Unlocking...";
   setLoading(true);
   try{
@@ -527,7 +527,7 @@ function applyAdminData(data, saveCache = true){
   document.getElementById("navOrderCount").textContent=orders.length;
   document.getElementById("navPastCount").textContent=pastSales.length;
   document.getElementById("navDbCount").textContent=items.length;
-  if(data.salesSheetName)document.getElementById("ordersSheetLabel").textContent="Active tab: "+data.salesSheetName+" (Paid moves to Past Sales)";
+  if(data.salesSheetName)document.getElementById("ordersSheetLabel").textContent="Auto-sorted: Queued → Printing → Complete → Delivered (Paid moves to Past Sales)";
   renderCategoryPills();
   if(selectedItem){
     const ref=items.find(i=>i.name===selectedItem.name&&i.category===selectedItem.category);
@@ -724,15 +724,33 @@ function renderOrders(){
   const q=(document.getElementById("orderSearch").value||"").toLowerCase();
   let rev=0,cc=0,dc=0;orders.forEach(o=>{rev+=o.price;if(o.status==="Complete")cc++;if(o.status==="Delivered")dc++;});
   document.getElementById("kpiOrders").textContent=orders.length;document.getElementById("kpiRev").textContent=fmt(rev);document.getElementById("kpiReady").textContent=`${cc} / ${dc}`;
+
   const vis=orders.filter(o=>(statusFilter==="All"||o.status===statusFilter)&&(!q||o.name.toLowerCase().includes(q)||(o.note||"").toLowerCase().includes(q)));
+  vis.sort((a,b)=>{
+    const ra=STATUS_RANK[a.status]||99, rb=STATUS_RANK[b.status]||99;
+    if(ra!==rb) return ra-rb;
+    return (b.rowNumber||0)-(a.rowNumber||0);
+  });
+
   const tb=document.getElementById("ordersBody");
   if(!vis.length){tb.innerHTML=`<tr><td colspan="7" style="text-align:center;color:#6b7280;padding:24px;">No active orders matching filter.</td></tr>`;return;}
-  tb.innerHTML=vis.map(o=>{
+
+  const groupCounts={};
+  vis.forEach(o=>{groupCounts[o.status]=(groupCounts[o.status]||0)+1;});
+
+  let lastStatus="";
+  let html="";
+  vis.forEach(o=>{
+    if(statusFilter==="All" && o.status!==lastStatus){
+      lastStatus=o.status;
+      html+=`<tr class="grp-row"><td colspan="7">${esc(o.status)} (${groupCounts[o.status]})</td></tr>`;
+    }
     const th=o.photoUrl?imgTag(o.photoUrl,"th"):`<div class="th">${ICONS[o.category]||"🧊"}</div>`;
     const ni=STATUS_FLOW.indexOf(o.status)+1;
     const nb=ni>0&&ni<STATUS_FLOW.length?`<button class="bs" style="padding:4px 8px;font-size:.75rem;" onclick="changeStatus(${o.rowNumber},'${STATUS_FLOW[ni]}')">→ ${STATUS_FLOW[ni]}</button>`:"";
-    return `<tr><td style="white-space:nowrap;">${esc(o.date)}</td><td>${th}</td><td><strong>${esc(o.name)}</strong>${o.note?`<div style="font-size:.78rem;color:#6b7280;">${esc(o.note)}</div>`:""}</td><td>${o.qty}</td><td><strong>${fmt(o.price)}</strong></td><td><select class="ss st-${esc(o.status)}" onchange="changeStatus(${o.rowNumber},this.value)">${STATUS_FLOW.map(s=>`<option value="${s}" ${s===o.status?"selected":""}>${s}</option>`).join("")}</select></td><td style="white-space:nowrap;">${nb}<button style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:1rem;margin-left:4px;" onclick="removeOrder(${o.rowNumber},${JSON.stringify(o.name).replace(/"/g,'&quot;')})">✕</button></td></tr>`;
-  }).join("");
+    html+=`<tr><td style="white-space:nowrap;">${esc(o.date)}</td><td>${th}</td><td><strong>${esc(o.name)}</strong>${o.note?`<div style="font-size:.78rem;color:#6b7280;">${esc(o.note)}</div>`:""}</td><td>${o.qty}</td><td><strong>${fmt(o.price)}</strong></td><td><select class="ss st-${esc(o.status)}" onchange="changeStatus(${o.rowNumber},this.value)">${STATUS_FLOW.map(s=>`<option value="${s}" ${s===o.status?"selected":""}>${s}</option>`).join("")}</select></td><td style="white-space:nowrap;">${nb}<button style="background:none;border:none;color:#dc2626;cursor:pointer;font-size:1rem;margin-left:4px;" onclick="removeOrder(${o.rowNumber},${JSON.stringify(o.name).replace(/"/g,'&quot;')})">✕</button></td></tr>`;
+  });
+  tb.innerHTML=html;
 }
 
 async function changeStatus(rowNumber,newStatus){
