@@ -1,15 +1,22 @@
 {
-  "name": "Crea3D",
+  "name": "Crea3D Studio",
   "short_name": "Crea3D",
-  "description": "Crea3D 3D Print Orders & Workshop Manager",
-  "start_url": "./",
+  "description": "Crea3D 3D printing catalog, order tracker, and admin dashboard synced with Google Sheets.",
+  "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#f3f5f8",
+  "orientation": "portrait",
+  "background_color": "#EDF2F4",
   "theme_color": "#145365",
-  "orientation": "any",
   "icons": [
     {
-      "src": "icon-512.png",
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
