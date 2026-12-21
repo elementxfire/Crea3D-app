@@ -528,14 +528,120 @@
 
   function closeModal() {
     modalBackdrop.classList.add("hidden");
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalCard.classList.remove("lightbox-card");
     modalCard.innerHTML = "";
   }
 
   function openModal(html, onBind) {
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalCard.classList.remove("lightbox-card");
     modalCard.innerHTML = html;
     modalBackdrop.classList.remove("hidden");
     if (onBind) onBind(modalCard);
   }
+
+  function openPhotoPreview(item) {
+    const imgSrc = safeUrl(item.photoUrl);
+    const inCart = state.cart
+      .filter((c) => c.itemName === item.name)
+      .reduce((sum, c) => sum + c.qty, 0);
+    const details = [item.category];
+    if (item.size) details.push(item.size);
+    if (item.time) details.push(item.time);
+    if (item.grams) {
+      const g = String(item.grams).trim();
+      details.push(/g$/i.test(g) ? g : `${g}g`);
+    }
+
+    modalBackdrop.classList.add("lightbox-mode");
+    modalCard.classList.add("lightbox-card");
+    modalCard.innerHTML = `
+      <div class="lightbox-media" id="lbMedia">
+        ${
+          imgSrc
+            ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" class="lightbox-img" id="lbImg" />`
+            : `<span class="gallery-placeholder" style="font-size:64px;">${categoryEmoji(item.category)}</span>`
+        }
+        <span id="lbCartBadge" class="cart-badge-pill lightbox-badge${inCart > 0 ? "" : " hidden"}">${inCart} in order</span>
+        <button type="button" class="lightbox-close" id="lbCloseBtn" aria-label="Close photo preview">✕</button>
+        ${imgSrc ? `<div class="lightbox-hint" id="lbHint">Pinch or double-tap to zoom</div>` : ""}
+      </div>
+      <div class="lightbox-body">
+        <div class="lightbox-header">
+          <div class="flex-1">
+            <div class="lightbox-title">${esc(item.name)}</div>
+            <div class="muted small">${esc(details.join(" • "))}</div>
+          </div>
+          <span class="lightbox-price notranslate" translate="no">${money(item.price)}</span>
+        </div>
+        <div class="lightbox-actions">
+          <button type="button" class="btn btn-text" id="lbFormBtn">Order Form</button>
+          <button type="button" class="btn btn-orange flex-1" id="lbAddBtn">+ Add to Order</button>
+        </div>
+      </div>
+    `;
+    modalBackdrop.classList.remove("hidden");
+
+    const closeBtn = modalCard.querySelector("#lbCloseBtn");
+    if (closeBtn) closeBtn.onclick = closeModal;
+
+    const formBtn = modalCard.querySelector("#lbFormBtn");
+    if (formBtn) {
+      formBtn.onclick = () => {
+        closeModal();
+        chooseItem(item);
+        state.isGalleryMode = false;
+        render();
+      };
+    }
+
+    const addBtn = modalCard.querySelector("#lbAddBtn");
+    if (addBtn) {
+      addBtn.onclick = () => {
+        quickAddToCart(item);
+        const updatedQty = state.cart
+          .filter((c) => c.itemName === item.name)
+          .reduce((sum, c) => sum + c.qty, 0);
+        const badge = modalCard.querySelector("#lbCartBadge");
+        if (badge) {
+          badge.textContent = `${updatedQty} in order`;
+          badge.classList.remove("hidden");
+        }
+      };
+    }
+
+    const imgEl = modalCard.querySelector("#lbImg");
+    const hintEl = modalCard.querySelector("#lbHint");
+    if (imgEl) {
+      let zoomed = false;
+      let lastTap = 0;
+      const toggleZoom = () => {
+        zoomed = !zoomed;
+        imgEl.classList.toggle("zoomed", zoomed);
+        if (hintEl) hintEl.classList.toggle("hidden", zoomed);
+      };
+      imgEl.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        toggleZoom();
+      });
+      imgEl.addEventListener("touchend", () => {
+        const now = Date.now();
+        if (now - lastTap < 300) {
+          toggleZoom();
+          lastTap = 0;
+        } else {
+          lastTap = now;
+        }
+      });
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modalBackdrop.classList.contains("hidden")) {
+      closeModal();
+    }
+  });
 
   modalBackdrop.addEventListener("click", (e) => {
     if (e.target === modalBackdrop) closeModal();
@@ -1646,7 +1752,7 @@
       mainContent.querySelectorAll("[data-pick-idx]").forEach((el) => {
         el.onclick = () => {
           const it = filtered[Number(el.dataset.pickIdx)];
-          if (it) { chooseItem(it); state.isGalleryMode = false; render(); }
+          if (it) openPhotoPreview(it);
         };
       });
       mainContent.querySelectorAll("[data-quick-idx]").forEach((el) => {
@@ -1751,7 +1857,7 @@
     mainContent.innerHTML = `
       <div class="lock-wrapper">
         <div class="card lock-card stack-md">
-          <img src="./icons/apple-touch-icon.png" alt="Crea3D" class="lock-logo" />
+          <img src="./apple-touch-icon.png" alt="Crea3D" class="lock-logo" />
           <h2 style="font-size:24px;color:var(--teal);">Crea3D Admin</h2>
           <p class="muted small" style="margin:0;">Manage print queue, past sales, photos &amp; margins</p>
 
