@@ -71,6 +71,7 @@
     cart: [],
     filamentColor: null,
     orderNote: "",
+    orderNoteError: "",
     submitBanner: "",
     lastSummary: null,
     isSubmitting: false,
@@ -174,6 +175,10 @@
       n.includes("qa test") ||
       n.includes("demo order")
     );
+  }
+
+  function isMissingNameOrder(order) {
+    return !String(order?.note || "").trim();
   }
 
   function categoryEmoji(cat) {
@@ -611,12 +616,28 @@
       };
     }
 
+    const mediaEl = modalCard.querySelector("#lbMedia");
     const imgEl = modalCard.querySelector("#lbImg");
     const hintEl = modalCard.querySelector("#lbHint");
+    let zoomed = false;
+    let lastTap = 0;
+    let singleTapTimer = null;
+
+    if (mediaEl) {
+      mediaEl.addEventListener("click", (e) => {
+        if (e.target.closest("#lbCloseBtn") || e.target.closest("#lbCartBadge")) return;
+        if (e.target === mediaEl && !zoomed) {
+          closeModal();
+        }
+      });
+    }
+
     if (imgEl) {
-      let zoomed = false;
-      let lastTap = 0;
       const toggleZoom = () => {
+        if (singleTapTimer) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
+        }
         zoomed = !zoomed;
         imgEl.classList.toggle("zoomed", zoomed);
         if (hintEl) hintEl.classList.toggle("hidden", zoomed);
@@ -625,9 +646,25 @@
         e.preventDefault();
         toggleZoom();
       });
-      imgEl.addEventListener("touchend", () => {
+      imgEl.addEventListener("click", (e) => {
+        if (zoomed) return;
+        if (singleTapTimer) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
+          return;
+        }
+        singleTapTimer = setTimeout(() => {
+          singleTapTimer = null;
+          if (!zoomed && !modalBackdrop.classList.contains("hidden")) {
+            closeModal();
+          }
+        }, 280);
+      });
+      imgEl.addEventListener("touchend", (e) => {
+        if (e.touches && e.touches.length > 0) return;
         const now = Date.now();
         if (now - lastTap < 300) {
+          e.preventDefault();
           toggleZoom();
           lastTap = 0;
         } else {
@@ -899,6 +936,15 @@
   }
 
   function requestSubmitOrder() {
+    if (!state.orderNote.trim()) {
+      state.orderNoteError = "Please enter your name before submitting.";
+      state.isGalleryMode = false;
+      showToast("Please enter your name before submitting.");
+      render();
+      const inputEl = document.getElementById("orderNoteInput");
+      if (inputEl) inputEl.focus();
+      return;
+    }
     if (state.cart.length > 0 && state.selectedItem) {
       openModal(
         `<h2>Include selected item?</h2>
@@ -947,11 +993,18 @@
     }
 
     const rawNote = state.orderNote.trim();
+    if (!rawNote) {
+      state.orderNoteError = "Please enter your name before submitting.";
+      state.isGalleryMode = false;
+      showToast("Please enter your name before submitting.");
+      render();
+      const inputEl = document.getElementById("orderNoteInput");
+      if (inputEl) inputEl.focus();
+      return;
+    }
     const chosenColor = state.filamentColor || "";
     const note = !chosenColor
       ? rawNote
-      : !rawNote
-      ? `Color: ${chosenColor}`
       : rawNote.toLowerCase().includes(chosenColor.toLowerCase())
       ? rawNote
       : `${rawNote} • Color: ${chosenColor}`;
@@ -986,6 +1039,7 @@
     }
     state.cart = [];
     state.orderNote = "";
+    state.orderNoteError = "";
     state.filamentColor = null;
     state.selectedItem = null;
     state.itemSearch = "";
@@ -1688,8 +1742,13 @@
           </div>
 
           <div>
-            <label class="field-label">Customer Name / Note</label>
-            <input id="orderNoteInput" class="input" type="text" placeholder="Your name, filament color, or note" value="${esc(state.orderNote)}" />
+            <label class="field-label" for="orderNoteInput">Customer Name *</label>
+            <input id="orderNoteInput" class="input${state.orderNoteError ? " error" : ""}" type="text" placeholder="Enter your name (required), plus any note" value="${esc(state.orderNote)}" />
+            ${
+              state.orderNoteError
+                ? `<div class="field-error">${esc(state.orderNoteError)}</div>`
+                : `<div class="muted small" style="margin-top:4px;">Required so we know who placed this order</div>`
+            }
           </div>
 
           <div class="total-banner">
@@ -1842,7 +1901,19 @@
       });
 
       const noteInput = document.getElementById("orderNoteInput");
-      noteInput.oninput = (e) => { state.orderNote = e.target.value; };
+      noteInput.oninput = (e) => {
+        state.orderNote = e.target.value;
+        if (state.orderNoteError && state.orderNote.trim()) {
+          state.orderNoteError = "";
+          noteInput.classList.remove("error");
+          const errEl = noteInput.parentElement?.querySelector(".field-error");
+          if (errEl) {
+            errEl.className = "muted small";
+            errEl.style.marginTop = "4px";
+            errEl.textContent = "Required so we know who placed this order";
+          }
+        }
+      };
 
       const shareBtn = document.getElementById("shareSummaryBtn");
       if (shareBtn && state.lastSummary) {
@@ -1917,7 +1988,9 @@
       groups.set(state.orderStatusFilter, visible);
     }
 
-    const flaggedTests = state.orders.filter((o) => looksLikeTestOrder(o) && o.rowNumber >= 0);
+    const flaggedTests = state.orders.filter(
+      (o) => (looksLikeTestOrder(o) || isMissingNameOrder(o)) && o.rowNumber >= 0
+    );
     const selectedRecords = state.orders.filter((o) => state.selectedRows.has(o.rowNumber) && o.rowNumber >= 0);
     const visibleSavedIds = visible.filter((o) => o.rowNumber >= 0).map((o) => o.rowNumber);
     const allVisibleSelected =
@@ -2009,7 +2082,7 @@
           ${
             flaggedTests.length > 0 && !state.isSelectionMode
               ? `<div class="warning-banner">
-                  <span>⚠ ${flaggedTests.length} possible test ${flaggedTests.length === 1 ? "order" : "orders"} flagged</span>
+                  <span>⚠ ${flaggedTests.length} flagged ${flaggedTests.length === 1 ? "order" : "orders"} (test or missing name)</span>
                   <button type="button" class="btn-text small bold" id="reviewTestOrdersBtn" style="color:var(--orange-dark);">Review</button>
                 </div>`
               : ""
@@ -2047,8 +2120,10 @@
           const meta = [o.date, o.note].filter(Boolean).join(" • ");
 
           const isTestFlag = looksLikeTestOrder(o);
+          const isNoNameFlag = isMissingNameOrder(o);
+          const isFlagged = isTestFlag || isNoNameFlag;
           const isChecked = state.selectedRows.has(o.rowNumber);
-          const cardCls = `card${isChecked ? " selected-order" : isTestFlag ? " flagged-test" : ""}`;
+          const cardCls = `card${isChecked ? " selected-order" : isFlagged ? " flagged-test" : ""}`;
           html += `
             <div class="${cardCls}">
               <div class="row">
@@ -2062,7 +2137,7 @@
                   <div class="row" style="gap:6px;flex-wrap:wrap;">
                     <span class="bold" style="font-size:15px;">${esc(o.name)}</span>
                     <span class="muted bold small">×${o.qty}</span>
-                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : ""}
+                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : isNoNameFlag ? `<span class="pill pill-test">NO NAME?</span>` : ""}
                     ${isPending ? `<span class="pill pill-saving">Saving…</span>` : ""}
                   </div>
                   ${meta ? `<div class="muted small">${esc(meta)}</div>` : ""}

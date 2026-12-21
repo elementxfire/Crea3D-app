@@ -863,6 +863,18 @@ button {
   border-width: 1.5px;
 }
 
+.input.error {
+  border-color: var(--danger);
+  background: #fff5f5;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
 .card.selected-order {
   border-color: var(--danger);
   border-width: 1.5px;
