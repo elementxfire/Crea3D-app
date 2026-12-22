@@ -71,6 +71,7 @@
     cart: [],
     filamentColor: null,
     orderNote: "",
+    orderNoteError: "",
     submitBanner: "",
     lastSummary: null,
     isSubmitting: false,
@@ -118,6 +119,38 @@
   const modalBackdrop = document.getElementById("modalBackdrop");
   const modalCard = document.getElementById("modalCard");
   const toastEl = document.getElementById("toast");
+
+  // Inject quick "Customer Order Screen" storefront button in Admin header (no index.html edit needed)
+  let customerViewHeaderBtn = document.getElementById("customerViewHeaderBtn");
+  if (!customerViewHeaderBtn && syncBtn?.parentElement) {
+    customerViewHeaderBtn = document.createElement("button");
+    customerViewHeaderBtn.id = "customerViewHeaderBtn";
+    customerViewHeaderBtn.type = "button";
+    customerViewHeaderBtn.className = "icon-btn hidden";
+    customerViewHeaderBtn.setAttribute("aria-label", "Customer Order Screen");
+    customerViewHeaderBtn.setAttribute("title", "Customer Order Screen");
+    customerViewHeaderBtn.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>`;
+    syncBtn.parentElement.insertBefore(customerViewHeaderBtn, syncBtn);
+  }
+
+  function getNotActualSizeText() {
+    const langs =
+      Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language || "en"];
+    for (const raw of langs) {
+      const code = String(raw || "").toLowerCase().split(/[-_]/)[0];
+      if (code === "es") return "*no es tamaño real";
+      if (code === "fr") return "*taille non réelle";
+      if (code === "pt") return "*tamanho não real";
+      if (code === "de") return "*nicht tatsächliche Größe";
+      if (code === "it") return "*dimensione non reale";
+      if (code === "ja") return "*実際のサイズではありません";
+      if (code === "zh") return "*非实际尺寸";
+      if (code === "en") return "*not actual size";
+    }
+    return "*not actual size";
+  }
 
   // ---------- Utilities ----------
 
@@ -174,6 +207,10 @@
       n.includes("qa test") ||
       n.includes("demo order")
     );
+  }
+
+  function isMissingNameOrder(order) {
+    return !String(order?.note || "").trim();
   }
 
   function categoryEmoji(cat) {
@@ -452,14 +489,90 @@
     return out;
   }
 
-  function findCatalogItem(order) {
-    const n = order.name.toLowerCase();
-    const c = order.category.toLowerCase();
+  function normalizeItemKey(raw) {
+    return String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+
+  function singularizeWord(w) {
+    if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
+    if (
+      w.length > 4 &&
+      w.endsWith("es") &&
+      (w.endsWith("ses") || w.endsWith("xes") || w.endsWith("zes") || w.endsWith("ches") || w.endsWith("shes"))
+    ) {
+      return w.slice(0, -2);
+    }
+    if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1);
+    return w;
+  }
+
+  function stemItemKey(raw) {
+    return normalizeItemKey(raw).split(" ").map(singularizeWord).join(" ");
+  }
+
+  function matchesCatalogUnitPrice(item, unitPrice) {
+    if (!(unitPrice > 0)) return false;
     return (
-      state.items.find((it) => it.name.toLowerCase() === n && (!c || it.category.toLowerCase() === c)) ||
-      state.items.find((it) => it.name.toLowerCase() === n) ||
-      null
+      Math.abs(item.price - unitPrice) < 0.01 ||
+      (item.amigo > 0 && Math.abs(item.amigo - unitPrice) < 0.01) ||
+      (item.regular > 0 && Math.abs(item.regular - unitPrice) < 0.01)
     );
+  }
+
+  function findCatalogItem(order) {
+    const normOrder = normalizeItemKey(order?.name);
+    if (!normOrder) return null;
+    const normCat = String(order?.category || "").trim().toLowerCase();
+    const qty = Number(order?.qty || 1);
+    const price = Number(order?.price || 0);
+    const unitPrice = qty > 0 ? price / qty : price;
+
+    const pickBest = (candidates) => {
+      if (!candidates.length) return null;
+      if (candidates.length === 1) return candidates[0];
+      const byCat = normCat
+        ? candidates.filter((it) => String(it.category || "").trim().toLowerCase() === normCat)
+        : [];
+      const catPool = byCat.length ? byCat : candidates;
+      if (catPool.length === 1) return catPool[0];
+      const byPrice = unitPrice > 0 ? catPool.filter((it) => matchesCatalogUnitPrice(it, unitPrice)) : [];
+      const pricePool = byPrice.length ? byPrice : catPool;
+      if (pricePool.length === 1) return pricePool[0];
+      const withPhoto = pricePool.filter((it) => !!safeUrl(it.photoUrl));
+      const finalPool = withPhoto.length ? withPhoto : pricePool;
+      return finalPool.reduce((best, cur) => (cur.name.length < best.name.length ? cur : best));
+    };
+
+    // 1. Exact name match
+    const exact = state.items.filter((it) => normalizeItemKey(it.name) === normOrder);
+    const exactPick = pickBest(exact);
+    if (exactPick) return exactPick;
+
+    // 2. Singular/plural stemmed match (e.g. "Eggs" -> "Egg")
+    const stemmedOrder = stemItemKey(normOrder);
+    const stemmed = state.items.filter((it) => stemItemKey(it.name) === stemmedOrder);
+    const stemPick = pickBest(stemmed);
+    if (stemPick) return stemPick;
+
+    // 3. Word-level match for renamed/expanded catalog entries (e.g. "Pooh" -> "pooh standing")
+    if (normOrder.length >= 3) {
+      const orderWords = stemmedOrder.split(" ").filter((w) => w.length >= 2);
+      if (orderWords.length > 0) {
+        const containing = state.items.filter((it) => {
+          const itemWords = new Set(stemItemKey(it.name).split(" ").filter((w) => w.length >= 2));
+          return orderWords.every((w) => itemWords.has(w));
+        });
+        const containPick = pickBest(containing);
+        if (containPick) return containPick;
+      }
+    }
+    return null;
+  }
+
+  function resolveOrderPhotoUrl(order) {
+    if (safeUrl(order?.photoUrl)) return order.photoUrl;
+    const matched = findCatalogItem(order);
+    return matched?.photoUrl || "";
   }
 
   function computeWorkload() {
@@ -528,14 +641,153 @@
 
   function closeModal() {
     modalBackdrop.classList.add("hidden");
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalCard.classList.remove("lightbox-card");
     modalCard.innerHTML = "";
   }
 
   function openModal(html, onBind) {
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalCard.classList.remove("lightbox-card");
     modalCard.innerHTML = html;
     modalBackdrop.classList.remove("hidden");
     if (onBind) onBind(modalCard);
   }
+
+  function openPhotoPreview(item) {
+    const imgSrc = safeUrl(item.photoUrl);
+    const inCart = state.cart
+      .filter((c) => c.itemName === item.name)
+      .reduce((sum, c) => sum + c.qty, 0);
+    const details = [item.category];
+    if (item.size) details.push(item.size);
+    if (item.time) details.push(item.time);
+    if (item.grams) {
+      const g = String(item.grams).trim();
+      details.push(/g$/i.test(g) ? g : `${g}g`);
+    }
+
+    modalBackdrop.classList.add("lightbox-mode");
+    modalCard.classList.add("lightbox-card");
+    modalCard.innerHTML = `
+      <div class="lightbox-media" id="lbMedia">
+        ${
+          imgSrc
+            ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" class="lightbox-img" id="lbImg" />`
+            : `<span class="gallery-placeholder" style="font-size:64px;">${categoryEmoji(item.category)}</span>`
+        }
+        <span id="lbCartBadge" class="cart-badge-pill lightbox-badge${inCart > 0 ? "" : " hidden"}">${inCart} in order</span>
+        <button type="button" class="lightbox-close" id="lbCloseBtn" aria-label="Close photo preview">✕</button>
+        ${imgSrc ? `<span class="lightbox-not-actual-size">${esc(getNotActualSizeText())}</span>` : ""}
+        ${imgSrc ? `<div class="lightbox-hint" id="lbHint">Pinch or double-tap</div>` : ""}
+      </div>
+      <div class="lightbox-body">
+        <div class="lightbox-header">
+          <div class="flex-1">
+            <div class="lightbox-title">${esc(item.name)}</div>
+            <div class="muted small">${esc(details.join(" • "))}</div>
+          </div>
+          <span class="lightbox-price notranslate" translate="no">${money(item.price)}</span>
+        </div>
+        <div class="lightbox-actions">
+          <button type="button" class="btn btn-text" id="lbFormBtn">Order Form</button>
+          <button type="button" class="btn btn-orange flex-1" id="lbAddBtn">+ Add to Order</button>
+        </div>
+      </div>
+    `;
+    modalBackdrop.classList.remove("hidden");
+
+    const closeBtn = modalCard.querySelector("#lbCloseBtn");
+    if (closeBtn) closeBtn.onclick = closeModal;
+
+    const formBtn = modalCard.querySelector("#lbFormBtn");
+    if (formBtn) {
+      formBtn.onclick = () => {
+        closeModal();
+        chooseItem(item);
+        state.isGalleryMode = false;
+        render();
+      };
+    }
+
+    const addBtn = modalCard.querySelector("#lbAddBtn");
+    if (addBtn) {
+      addBtn.onclick = () => {
+        quickAddToCart(item);
+        const updatedQty = state.cart
+          .filter((c) => c.itemName === item.name)
+          .reduce((sum, c) => sum + c.qty, 0);
+        const badge = modalCard.querySelector("#lbCartBadge");
+        if (badge) {
+          badge.textContent = `${updatedQty} in order`;
+          badge.classList.remove("hidden");
+        }
+      };
+    }
+
+    const mediaEl = modalCard.querySelector("#lbMedia");
+    const imgEl = modalCard.querySelector("#lbImg");
+    const hintEl = modalCard.querySelector("#lbHint");
+    let zoomed = false;
+    let lastTap = 0;
+    let singleTapTimer = null;
+
+    if (mediaEl) {
+      mediaEl.addEventListener("click", (e) => {
+        if (e.target.closest("#lbCloseBtn") || e.target.closest("#lbCartBadge")) return;
+        if (e.target === mediaEl && !zoomed) {
+          closeModal();
+        }
+      });
+    }
+
+    if (imgEl) {
+      const toggleZoom = () => {
+        if (singleTapTimer) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
+        }
+        zoomed = !zoomed;
+        imgEl.classList.toggle("zoomed", zoomed);
+        if (hintEl) hintEl.classList.toggle("hidden", zoomed);
+      };
+      imgEl.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        toggleZoom();
+      });
+      imgEl.addEventListener("click", (e) => {
+        if (zoomed) return;
+        if (singleTapTimer) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
+          return;
+        }
+        singleTapTimer = setTimeout(() => {
+          singleTapTimer = null;
+          if (!zoomed && !modalBackdrop.classList.contains("hidden")) {
+            closeModal();
+          }
+        }, 280);
+      });
+      imgEl.addEventListener("touchend", (e) => {
+        if (e.touches && e.touches.length > 0) return;
+        const now = Date.now();
+        if (now - lastTap < 300) {
+          e.preventDefault();
+          toggleZoom();
+          lastTap = 0;
+        } else {
+          lastTap = now;
+        }
+      });
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modalBackdrop.classList.contains("hidden")) {
+      closeModal();
+    }
+  });
 
   modalBackdrop.addEventListener("click", (e) => {
     if (e.target === modalBackdrop) closeModal();
@@ -793,6 +1045,15 @@
   }
 
   function requestSubmitOrder() {
+    if (!state.orderNote.trim()) {
+      state.orderNoteError = "Please enter your name before submitting.";
+      state.isGalleryMode = false;
+      showToast("Please enter your name before submitting.");
+      render();
+      const inputEl = document.getElementById("orderNoteInput");
+      if (inputEl) inputEl.focus();
+      return;
+    }
     if (state.cart.length > 0 && state.selectedItem) {
       openModal(
         `<h2>Include selected item?</h2>
@@ -841,11 +1102,18 @@
     }
 
     const rawNote = state.orderNote.trim();
+    if (!rawNote) {
+      state.orderNoteError = "Please enter your name before submitting.";
+      state.isGalleryMode = false;
+      showToast("Please enter your name before submitting.");
+      render();
+      const inputEl = document.getElementById("orderNoteInput");
+      if (inputEl) inputEl.focus();
+      return;
+    }
     const chosenColor = state.filamentColor || "";
     const note = !chosenColor
       ? rawNote
-      : !rawNote
-      ? `Color: ${chosenColor}`
       : rawNote.toLowerCase().includes(chosenColor.toLowerCase())
       ? rawNote
       : `${rawNote} • Color: ${chosenColor}`;
@@ -880,6 +1148,7 @@
     }
     state.cart = [];
     state.orderNote = "";
+    state.orderNoteError = "";
     state.filamentColor = null;
     state.selectedItem = null;
     state.itemSearch = "";
@@ -1430,6 +1699,7 @@
                           <div class="gallery-img-box" data-pick-idx="${idx}">
                             ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(it.name)}" loading="lazy" />` : `<span class="gallery-placeholder">${categoryEmoji(it.category)}</span>`}
                             <span class="price-badge notranslate" translate="no">${money(it.price)}</span>
+                            ${imgSrc ? `<span class="not-actual-size-badge">${esc(getNotActualSizeText())}</span>` : ""}
                             ${inCart > 0 ? `<span class="cart-badge-pill">${inCart} in cart</span>` : ""}
                           </div>
                           <div class="gallery-body">
@@ -1582,8 +1852,13 @@
           </div>
 
           <div>
-            <label class="field-label">Customer Name / Note</label>
-            <input id="orderNoteInput" class="input" type="text" placeholder="Your name, filament color, or note" value="${esc(state.orderNote)}" />
+            <label class="field-label" for="orderNoteInput">Customer Name *</label>
+            <input id="orderNoteInput" class="input${state.orderNoteError ? " error" : ""}" type="text" placeholder="Enter your name (required), plus any note" value="${esc(state.orderNote)}" />
+            ${
+              state.orderNoteError
+                ? `<div class="field-error">${esc(state.orderNoteError)}</div>`
+                : `<div class="muted small" style="margin-top:4px;">Required so we know who placed this order</div>`
+            }
           </div>
 
           <div class="total-banner">
@@ -1646,7 +1921,7 @@
       mainContent.querySelectorAll("[data-pick-idx]").forEach((el) => {
         el.onclick = () => {
           const it = filtered[Number(el.dataset.pickIdx)];
-          if (it) { chooseItem(it); state.isGalleryMode = false; render(); }
+          if (it) openPhotoPreview(it);
         };
       });
       mainContent.querySelectorAll("[data-quick-idx]").forEach((el) => {
@@ -1736,7 +2011,19 @@
       });
 
       const noteInput = document.getElementById("orderNoteInput");
-      noteInput.oninput = (e) => { state.orderNote = e.target.value; };
+      noteInput.oninput = (e) => {
+        state.orderNote = e.target.value;
+        if (state.orderNoteError && state.orderNote.trim()) {
+          state.orderNoteError = "";
+          noteInput.classList.remove("error");
+          const errEl = noteInput.parentElement?.querySelector(".field-error");
+          if (errEl) {
+            errEl.className = "muted small";
+            errEl.style.marginTop = "4px";
+            errEl.textContent = "Required so we know who placed this order";
+          }
+        }
+      };
 
       const shareBtn = document.getElementById("shareSummaryBtn");
       if (shareBtn && state.lastSummary) {
@@ -1811,7 +2098,9 @@
       groups.set(state.orderStatusFilter, visible);
     }
 
-    const flaggedTests = state.orders.filter((o) => looksLikeTestOrder(o) && o.rowNumber >= 0);
+    const flaggedTests = state.orders.filter(
+      (o) => (looksLikeTestOrder(o) || isMissingNameOrder(o)) && o.rowNumber >= 0
+    );
     const selectedRecords = state.orders.filter((o) => state.selectedRows.has(o.rowNumber) && o.rowNumber >= 0);
     const visibleSavedIds = visible.filter((o) => o.rowNumber >= 0).map((o) => o.rowNumber);
     const allVisibleSelected =
@@ -1903,7 +2192,7 @@
           ${
             flaggedTests.length > 0 && !state.isSelectionMode
               ? `<div class="warning-banner">
-                  <span>⚠ ${flaggedTests.length} possible test ${flaggedTests.length === 1 ? "order" : "orders"} flagged</span>
+                  <span>⚠ ${flaggedTests.length} flagged ${flaggedTests.length === 1 ? "order" : "orders"} (test or missing name)</span>
                   <button type="button" class="btn-text small bold" id="reviewTestOrdersBtn" style="color:var(--orange-dark);">Review</button>
                 </div>`
               : ""
@@ -1941,8 +2230,10 @@
           const meta = [o.date, o.note].filter(Boolean).join(" • ");
 
           const isTestFlag = looksLikeTestOrder(o);
+          const isNoNameFlag = isMissingNameOrder(o);
+          const isFlagged = isTestFlag || isNoNameFlag;
           const isChecked = state.selectedRows.has(o.rowNumber);
-          const cardCls = `card${isChecked ? " selected-order" : isTestFlag ? " flagged-test" : ""}`;
+          const cardCls = `card${isChecked ? " selected-order" : isFlagged ? " flagged-test" : ""}`;
           html += `
             <div class="${cardCls}">
               <div class="row">
@@ -1951,12 +2242,12 @@
                     ? `<input type="checkbox" class="order-check" data-select-row="${o.rowNumber}" ${isChecked ? "checked" : ""} ${isPending ? "disabled" : ""} />`
                     : ""
                 }
-                ${thumbHtml(o.photoUrl, o.category, o.name)}
+                ${thumbHtml(resolveOrderPhotoUrl(o), o.category, o.name)}
                 <div class="flex-1">
                   <div class="row" style="gap:6px;flex-wrap:wrap;">
                     <span class="bold" style="font-size:15px;">${esc(o.name)}</span>
                     <span class="muted bold small">×${o.qty}</span>
-                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : ""}
+                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : isNoNameFlag ? `<span class="pill pill-test">NO NAME?</span>` : ""}
                     ${isPending ? `<span class="pill pill-saving">Saving…</span>` : ""}
                   </div>
                   ${meta ? `<div class="muted small">${esc(meta)}</div>` : ""}
@@ -2188,7 +2479,7 @@
                   (s) => `
                 <div class="card">
                   <div class="row">
-                    ${thumbHtml(s.photoUrl, s.category, s.name)}
+                    ${thumbHtml(resolveOrderPhotoUrl(s), s.category, s.name)}
                     <div class="flex-1">
                       <div class="bold">${esc(s.name)} <span class="muted small">×${s.qty}</span></div>
                       ${s.note ? `<div class="muted small">${esc(s.note)}</div>` : ""}
@@ -2517,6 +2808,7 @@
 
     headerTitle.textContent = state.appMode === "CUSTOMER_ORDER" ? "Crea3D — Order" : "Crea3D — Admin";
     headerSubtitle.textContent = isAdmin ? "Workshop Control" : "3D Print Studio";
+    if (customerViewHeaderBtn) customerViewHeaderBtn.classList.toggle("hidden", !isAdmin);
     modeToggleBtn.classList.toggle("hidden", isLock);
     modeToggleBtn.textContent = isAdmin ? "Lock" : "Admin";
 
@@ -2568,6 +2860,14 @@
   // ---------- Global Wiring ----------
 
   syncBtn.onclick = () => syncCurrentMode(true);
+  if (customerViewHeaderBtn) {
+    customerViewHeaderBtn.onclick = () => {
+      state.appMode = "CUSTOMER_ORDER";
+      state.isGalleryMode = true;
+      window.scrollTo({ top: 0, behavior: "instant" });
+      render();
+    };
+  }
   modeToggleBtn.onclick = () => {
     if (state.appMode === "ADMIN_DASHBOARD") lockAdmin(true);
     else if (sessionPassword) { state.appMode = "ADMIN_DASHBOARD"; render(); }
@@ -2602,10 +2902,13 @@
     }
   });
 
-  // Register Service Worker for fast iOS/Web PWA startup
+  // Register Service Worker for fast iOS/Web PWA startup (always check for latest sw.js)
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+      navigator.serviceWorker
+        .register("./sw.js", { updateViaCache: "none" })
+        .then((reg) => reg.update().catch(() => {}))
+        .catch(() => {});
     });
   }
 
