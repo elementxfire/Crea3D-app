@@ -71,7 +71,6 @@
     cart: [],
     filamentColor: null,
     orderNote: "",
-    orderNoteError: "",
     submitBanner: "",
     lastSummary: null,
     isSubmitting: false,
@@ -175,10 +174,6 @@
       n.includes("qa test") ||
       n.includes("demo order")
     );
-  }
-
-  function isMissingNameOrder(order) {
-    return !String(order?.note || "").trim();
   }
 
   function categoryEmoji(cat) {
@@ -533,152 +528,14 @@
 
   function closeModal() {
     modalBackdrop.classList.add("hidden");
-    modalBackdrop.classList.remove("lightbox-mode");
-    modalCard.classList.remove("lightbox-card");
     modalCard.innerHTML = "";
   }
 
   function openModal(html, onBind) {
-    modalBackdrop.classList.remove("lightbox-mode");
-    modalCard.classList.remove("lightbox-card");
     modalCard.innerHTML = html;
     modalBackdrop.classList.remove("hidden");
     if (onBind) onBind(modalCard);
   }
-
-  function openPhotoPreview(item) {
-    const imgSrc = safeUrl(item.photoUrl);
-    const inCart = state.cart
-      .filter((c) => c.itemName === item.name)
-      .reduce((sum, c) => sum + c.qty, 0);
-    const details = [item.category];
-    if (item.size) details.push(item.size);
-    if (item.time) details.push(item.time);
-    if (item.grams) {
-      const g = String(item.grams).trim();
-      details.push(/g$/i.test(g) ? g : `${g}g`);
-    }
-
-    modalBackdrop.classList.add("lightbox-mode");
-    modalCard.classList.add("lightbox-card");
-    modalCard.innerHTML = `
-      <div class="lightbox-media" id="lbMedia">
-        ${
-          imgSrc
-            ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" class="lightbox-img" id="lbImg" />`
-            : `<span class="gallery-placeholder" style="font-size:64px;">${categoryEmoji(item.category)}</span>`
-        }
-        <span id="lbCartBadge" class="cart-badge-pill lightbox-badge${inCart > 0 ? "" : " hidden"}">${inCart} in order</span>
-        <button type="button" class="lightbox-close" id="lbCloseBtn" aria-label="Close photo preview">✕</button>
-        ${imgSrc ? `<div class="lightbox-hint" id="lbHint">Pinch or double-tap to zoom</div>` : ""}
-      </div>
-      <div class="lightbox-body">
-        <div class="lightbox-header">
-          <div class="flex-1">
-            <div class="lightbox-title">${esc(item.name)}</div>
-            <div class="muted small">${esc(details.join(" • "))}</div>
-          </div>
-          <span class="lightbox-price notranslate" translate="no">${money(item.price)}</span>
-        </div>
-        <div class="lightbox-actions">
-          <button type="button" class="btn btn-text" id="lbFormBtn">Order Form</button>
-          <button type="button" class="btn btn-orange flex-1" id="lbAddBtn">+ Add to Order</button>
-        </div>
-      </div>
-    `;
-    modalBackdrop.classList.remove("hidden");
-
-    const closeBtn = modalCard.querySelector("#lbCloseBtn");
-    if (closeBtn) closeBtn.onclick = closeModal;
-
-    const formBtn = modalCard.querySelector("#lbFormBtn");
-    if (formBtn) {
-      formBtn.onclick = () => {
-        closeModal();
-        chooseItem(item);
-        state.isGalleryMode = false;
-        render();
-      };
-    }
-
-    const addBtn = modalCard.querySelector("#lbAddBtn");
-    if (addBtn) {
-      addBtn.onclick = () => {
-        quickAddToCart(item);
-        const updatedQty = state.cart
-          .filter((c) => c.itemName === item.name)
-          .reduce((sum, c) => sum + c.qty, 0);
-        const badge = modalCard.querySelector("#lbCartBadge");
-        if (badge) {
-          badge.textContent = `${updatedQty} in order`;
-          badge.classList.remove("hidden");
-        }
-      };
-    }
-
-    const mediaEl = modalCard.querySelector("#lbMedia");
-    const imgEl = modalCard.querySelector("#lbImg");
-    const hintEl = modalCard.querySelector("#lbHint");
-    let zoomed = false;
-    let lastTap = 0;
-    let singleTapTimer = null;
-
-    if (mediaEl) {
-      mediaEl.addEventListener("click", (e) => {
-        if (e.target.closest("#lbCloseBtn") || e.target.closest("#lbCartBadge")) return;
-        if (e.target === mediaEl && !zoomed) {
-          closeModal();
-        }
-      });
-    }
-
-    if (imgEl) {
-      const toggleZoom = () => {
-        if (singleTapTimer) {
-          clearTimeout(singleTapTimer);
-          singleTapTimer = null;
-        }
-        zoomed = !zoomed;
-        imgEl.classList.toggle("zoomed", zoomed);
-        if (hintEl) hintEl.classList.toggle("hidden", zoomed);
-      };
-      imgEl.addEventListener("dblclick", (e) => {
-        e.preventDefault();
-        toggleZoom();
-      });
-      imgEl.addEventListener("click", (e) => {
-        if (zoomed) return;
-        if (singleTapTimer) {
-          clearTimeout(singleTapTimer);
-          singleTapTimer = null;
-          return;
-        }
-        singleTapTimer = setTimeout(() => {
-          singleTapTimer = null;
-          if (!zoomed && !modalBackdrop.classList.contains("hidden")) {
-            closeModal();
-          }
-        }, 280);
-      });
-      imgEl.addEventListener("touchend", (e) => {
-        if (e.touches && e.touches.length > 0) return;
-        const now = Date.now();
-        if (now - lastTap < 300) {
-          e.preventDefault();
-          toggleZoom();
-          lastTap = 0;
-        } else {
-          lastTap = now;
-        }
-      });
-    }
-  }
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !modalBackdrop.classList.contains("hidden")) {
-      closeModal();
-    }
-  });
 
   modalBackdrop.addEventListener("click", (e) => {
     if (e.target === modalBackdrop) closeModal();
@@ -936,15 +793,6 @@
   }
 
   function requestSubmitOrder() {
-    if (!state.orderNote.trim()) {
-      state.orderNoteError = "Please enter your name before submitting.";
-      state.isGalleryMode = false;
-      showToast("Please enter your name before submitting.");
-      render();
-      const inputEl = document.getElementById("orderNoteInput");
-      if (inputEl) inputEl.focus();
-      return;
-    }
     if (state.cart.length > 0 && state.selectedItem) {
       openModal(
         `<h2>Include selected item?</h2>
@@ -993,18 +841,11 @@
     }
 
     const rawNote = state.orderNote.trim();
-    if (!rawNote) {
-      state.orderNoteError = "Please enter your name before submitting.";
-      state.isGalleryMode = false;
-      showToast("Please enter your name before submitting.");
-      render();
-      const inputEl = document.getElementById("orderNoteInput");
-      if (inputEl) inputEl.focus();
-      return;
-    }
     const chosenColor = state.filamentColor || "";
     const note = !chosenColor
       ? rawNote
+      : !rawNote
+      ? `Color: ${chosenColor}`
       : rawNote.toLowerCase().includes(chosenColor.toLowerCase())
       ? rawNote
       : `${rawNote} • Color: ${chosenColor}`;
@@ -1039,7 +880,6 @@
     }
     state.cart = [];
     state.orderNote = "";
-    state.orderNoteError = "";
     state.filamentColor = null;
     state.selectedItem = null;
     state.itemSearch = "";
@@ -1742,13 +1582,8 @@
           </div>
 
           <div>
-            <label class="field-label" for="orderNoteInput">Customer Name *</label>
-            <input id="orderNoteInput" class="input${state.orderNoteError ? " error" : ""}" type="text" placeholder="Enter your name (required), plus any note" value="${esc(state.orderNote)}" />
-            ${
-              state.orderNoteError
-                ? `<div class="field-error">${esc(state.orderNoteError)}</div>`
-                : `<div class="muted small" style="margin-top:4px;">Required so we know who placed this order</div>`
-            }
+            <label class="field-label">Customer Name / Note</label>
+            <input id="orderNoteInput" class="input" type="text" placeholder="Your name, filament color, or note" value="${esc(state.orderNote)}" />
           </div>
 
           <div class="total-banner">
@@ -1811,7 +1646,7 @@
       mainContent.querySelectorAll("[data-pick-idx]").forEach((el) => {
         el.onclick = () => {
           const it = filtered[Number(el.dataset.pickIdx)];
-          if (it) openPhotoPreview(it);
+          if (it) { chooseItem(it); state.isGalleryMode = false; render(); }
         };
       });
       mainContent.querySelectorAll("[data-quick-idx]").forEach((el) => {
@@ -1901,19 +1736,7 @@
       });
 
       const noteInput = document.getElementById("orderNoteInput");
-      noteInput.oninput = (e) => {
-        state.orderNote = e.target.value;
-        if (state.orderNoteError && state.orderNote.trim()) {
-          state.orderNoteError = "";
-          noteInput.classList.remove("error");
-          const errEl = noteInput.parentElement?.querySelector(".field-error");
-          if (errEl) {
-            errEl.className = "muted small";
-            errEl.style.marginTop = "4px";
-            errEl.textContent = "Required so we know who placed this order";
-          }
-        }
-      };
+      noteInput.oninput = (e) => { state.orderNote = e.target.value; };
 
       const shareBtn = document.getElementById("shareSummaryBtn");
       if (shareBtn && state.lastSummary) {
@@ -1988,9 +1811,7 @@
       groups.set(state.orderStatusFilter, visible);
     }
 
-    const flaggedTests = state.orders.filter(
-      (o) => (looksLikeTestOrder(o) || isMissingNameOrder(o)) && o.rowNumber >= 0
-    );
+    const flaggedTests = state.orders.filter((o) => looksLikeTestOrder(o) && o.rowNumber >= 0);
     const selectedRecords = state.orders.filter((o) => state.selectedRows.has(o.rowNumber) && o.rowNumber >= 0);
     const visibleSavedIds = visible.filter((o) => o.rowNumber >= 0).map((o) => o.rowNumber);
     const allVisibleSelected =
@@ -2082,7 +1903,7 @@
           ${
             flaggedTests.length > 0 && !state.isSelectionMode
               ? `<div class="warning-banner">
-                  <span>⚠ ${flaggedTests.length} flagged ${flaggedTests.length === 1 ? "order" : "orders"} (test or missing name)</span>
+                  <span>⚠ ${flaggedTests.length} possible test ${flaggedTests.length === 1 ? "order" : "orders"} flagged</span>
                   <button type="button" class="btn-text small bold" id="reviewTestOrdersBtn" style="color:var(--orange-dark);">Review</button>
                 </div>`
               : ""
@@ -2120,10 +1941,8 @@
           const meta = [o.date, o.note].filter(Boolean).join(" • ");
 
           const isTestFlag = looksLikeTestOrder(o);
-          const isNoNameFlag = isMissingNameOrder(o);
-          const isFlagged = isTestFlag || isNoNameFlag;
           const isChecked = state.selectedRows.has(o.rowNumber);
-          const cardCls = `card${isChecked ? " selected-order" : isFlagged ? " flagged-test" : ""}`;
+          const cardCls = `card${isChecked ? " selected-order" : isTestFlag ? " flagged-test" : ""}`;
           html += `
             <div class="${cardCls}">
               <div class="row">
@@ -2137,7 +1956,7 @@
                   <div class="row" style="gap:6px;flex-wrap:wrap;">
                     <span class="bold" style="font-size:15px;">${esc(o.name)}</span>
                     <span class="muted bold small">×${o.qty}</span>
-                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : isNoNameFlag ? `<span class="pill pill-test">NO NAME?</span>` : ""}
+                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : ""}
                     ${isPending ? `<span class="pill pill-saving">Saving…</span>` : ""}
                   </div>
                   ${meta ? `<div class="muted small">${esc(meta)}</div>` : ""}
