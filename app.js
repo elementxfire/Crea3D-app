@@ -8,8 +8,29 @@
     catalog: "crea3d_catalog_cache_v1",
     admin: "crea3d_admin_cache_v1",
     pwdHash: "crea3d_pwd_hash_v1",
-    autoLock: "crea3d_auto_lock_v1"
+    autoLock: "crea3d_auto_lock_v1",
+    approvedOrders: "crea3d_approved_orders_v1"
   };
+
+  const NEW_ORDER_TAG = "[NEW]";
+
+  function loadApprovedOrders() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.approvedOrders);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveApprovedOrders(set) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.approvedOrders, JSON.stringify(Array.from(set)));
+    } catch {
+      // Ignore storage quota/private mode errors
+    }
+  }
 
   const STATUS_LIST = ["Queued", "Printing", "Complete", "Delivered", "Paid"];
   const ACTIVE_STATUSES = ["Queued", "Printing", "Complete", "Delivered"];
@@ -83,6 +104,7 @@
     lastSyncedLabel: "",
     isSelectionMode: false,
     selectedRows: new Set(),
+    approvedFingerprints: loadApprovedOrders(),
     pastSearch: "",
     dbSearch: "",
     dbCategory: "All",
@@ -199,18 +221,77 @@
     return new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }
 
+  const BLOCKED_TEST_NAMES = new Set([
+    "test",
+    "test user",
+    "test customer",
+    "test order",
+    "qa test",
+    "demo",
+    "demo order",
+    "testing",
+    "tester",
+    "user",
+    "name",
+    "none",
+    "n/a",
+    "na"
+  ]);
+
+  function isBlockedTestCustomerName(raw) {
+    const cleaned = String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (BLOCKED_TEST_NAMES.has(cleaned)) return true;
+    if (
+      cleaned.includes("test user") ||
+      cleaned.includes("test customer") ||
+      cleaned.includes("test order") ||
+      cleaned.includes("qa test") ||
+      cleaned.includes("demo order")
+    ) {
+      return true;
+    }
+    return /^(test|testing|tester|demo)\s*\d*$/.test(cleaned);
+  }
+
   function looksLikeTestOrder(order) {
     const n = String(order?.note || "").toLowerCase();
     return (
+      n.includes("test user") ||
       n.includes("test customer") ||
       n.includes("test order") ||
       n.includes("qa test") ||
-      n.includes("demo order")
+      n.includes("demo order") ||
+      /\b(test|testing|tester)\b/.test(n)
+    );
+  }
+
+  function isTaggedNewOrder(order) {
+    return String(order?.note || "").toUpperCase().includes(NEW_ORDER_TAG);
+  }
+
+  function displayOrderNote(order) {
+    return String(order?.note || "").replace(/\[NEW\]\s*/gi, "").trim();
+  }
+
+  function approvalFingerprint(order) {
+    const name = String(order?.name || "").trim().toLowerCase();
+    const qty = Number(order?.qty || 0);
+    const price = Number(order?.price || 0).toFixed(2);
+    const date = String(order?.date || "").trim();
+    const note = String(order?.note || "").trim();
+    return `${name}|${qty}|${price}|${date}|${note}`;
+  }
+
+  function isOrderPendingReview(order) {
+    return (
+      order?.status === "Queued" &&
+      isTaggedNewOrder(order) &&
+      !state.approvedFingerprints.has(approvalFingerprint(order))
     );
   }
 
   function isMissingNameOrder(order) {
-    return !String(order?.note || "").trim();
+    return !displayOrderNote(order);
   }
 
   function categoryEmoji(cat) {
@@ -576,7 +657,9 @@
   }
 
   function computeWorkload() {
-    const pending = state.orders.filter((o) => o.status === "Queued" || o.status === "Printing");
+    const pending = state.orders.filter(
+      (o) => !isOrderPendingReview(o) && (o.status === "Queued" || o.status === "Printing")
+    );
     let totalGrams = 0;
     let totalMinutes = 0;
     pending.forEach((o) => {
@@ -597,7 +680,7 @@
   function computeBatchSummary() {
     const map = new Map();
     state.orders
-      .filter((o) => o.status === "Queued" || o.status === "Printing")
+      .filter((o) => !isOrderPendingReview(o) && (o.status === "Queued" || o.status === "Printing"))
       .forEach((o) => {
         const key = o.name.trim().toLowerCase();
         if (!map.has(key)) {
@@ -1045,10 +1128,14 @@
   }
 
   function requestSubmitOrder() {
-    if (!state.orderNote.trim()) {
-      state.orderNoteError = "Please enter your name before submitting.";
+    const trimmed = state.orderNote.trim();
+    if (!trimmed || isBlockedTestCustomerName(trimmed)) {
+      const msg = !trimmed
+        ? "Please enter your name before submitting."
+        : "Please enter a real customer name before submitting.";
+      state.orderNoteError = msg;
       state.isGalleryMode = false;
-      showToast("Please enter your name before submitting.");
+      showToast(msg);
       render();
       const inputEl = document.getElementById("orderNoteInput");
       if (inputEl) inputEl.focus();
@@ -1102,23 +1189,30 @@
     }
 
     const rawNote = state.orderNote.trim();
-    if (!rawNote) {
-      state.orderNoteError = "Please enter your name before submitting.";
+    if (!rawNote || isBlockedTestCustomerName(rawNote)) {
+      const msg = !rawNote
+        ? "Please enter your name before submitting."
+        : "Please enter a real customer name before submitting.";
+      state.orderNoteError = msg;
       state.isGalleryMode = false;
-      showToast("Please enter your name before submitting.");
+      showToast(msg);
       render();
       const inputEl = document.getElementById("orderNoteInput");
       if (inputEl) inputEl.focus();
       return;
     }
     const chosenColor = state.filamentColor || "";
-    const note = !chosenColor
+    const baseNote = !chosenColor
       ? rawNote
       : rawNote.toLowerCase().includes(chosenColor.toLowerCase())
       ? rawNote
       : `${rawNote} • Color: ${chosenColor}`;
 
     const wasAdmin = state.appMode === "ADMIN_DASHBOARD";
+    const note =
+      wasAdmin || baseNote.toUpperCase().includes(NEW_ORDER_TAG)
+        ? baseNote
+        : `${NEW_ORDER_TAG} ${baseNote}`;
     const adminPwd = wasAdmin ? sessionPassword : "";
     const countSummary = toSend.length > 1 ? `${toSend.length} items` : `"${toSend[0].itemName}"`;
     const today = todayLabel();
@@ -1259,6 +1353,10 @@
 
   function updateOrderStatus(order, newStatus) {
     if (!sessionPassword || order.rowNumber < 0) return;
+    if (newStatus !== "Queued" && isOrderPendingReview(order)) {
+      state.approvedFingerprints.add(approvalFingerprint(order));
+      saveApprovedOrders(state.approvedFingerprints);
+    }
     const pwd = sessionPassword;
 
     if (newStatus === "Paid") {
@@ -2072,37 +2170,50 @@
   }
 
   function renderActiveOrders() {
-    const openRev = state.orders.reduce((s, o) => s + o.price, 0);
-    const completeCnt = state.orders.filter((o) => o.status === "Complete").length;
-    const deliveredCnt = state.orders.filter((o) => o.status === "Delivered").length;
+    const pendingOrders = state.orders
+      .filter(isOrderPendingReview)
+      .sort((a, b) => b.rowNumber - a.rowNumber);
+    const approvedOrders = state.orders.filter((o) => !isOrderPendingReview(o));
+
+    const openRev = approvedOrders.reduce((s, o) => s + o.price, 0);
+    const completeCnt = approvedOrders.filter((o) => o.status === "Complete").length;
+    const deliveredCnt = approvedOrders.filter((o) => o.status === "Delivered").length;
     const wl = computeWorkload();
     const batches = computeBatchSummary();
     const batchableCount = batches.filter((b) => b.totalUnits >= 2).length;
 
     const q = state.orderSearch.trim().toLowerCase();
-    const visible = state.orders
-      .filter((o) => {
-        const sOk = !state.orderStatusFilter || o.status === state.orderStatusFilter;
-        const qOk = !q || o.name.toLowerCase().includes(q) || o.note.toLowerCase().includes(q);
-        return sOk && qOk;
-      })
-      .sort((a, b) => (STATUS_RANK[a.status] || 9) - (STATUS_RANK[b.status] || 9) || b.rowNumber - a.rowNumber);
+    const matchesQuery = (o) =>
+      !q || o.name.toLowerCase().includes(q) || displayOrderNote(o).toLowerCase().includes(q);
+    const isPendingFilter = state.orderStatusFilter === "PENDING_REVIEW";
+
+    const visiblePending =
+      !state.orderStatusFilter || isPendingFilter ? pendingOrders.filter(matchesQuery) : [];
+    const visibleApproved = isPendingFilter
+      ? []
+      : approvedOrders
+          .filter((o) => {
+            const sOk = !state.orderStatusFilter || o.status === state.orderStatusFilter;
+            return sOk && matchesQuery(o);
+          })
+          .sort((a, b) => (STATUS_RANK[a.status] || 9) - (STATUS_RANK[b.status] || 9) || b.rowNumber - a.rowNumber);
 
     const groups = new Map();
     if (!state.orderStatusFilter) {
       ACTIVE_STATUSES.forEach((s) => {
-        const list = visible.filter((o) => o.status === s);
+        const list = visibleApproved.filter((o) => o.status === s);
         if (list.length > 0) groups.set(s, list);
       });
-    } else if (visible.length > 0) {
-      groups.set(state.orderStatusFilter, visible);
+    } else if (!isPendingFilter && visibleApproved.length > 0) {
+      groups.set(state.orderStatusFilter, visibleApproved);
     }
 
-    const flaggedTests = state.orders.filter(
+    const flaggedTests = approvedOrders.filter(
       (o) => (looksLikeTestOrder(o) || isMissingNameOrder(o)) && o.rowNumber >= 0
     );
     const selectedRecords = state.orders.filter((o) => state.selectedRows.has(o.rowNumber) && o.rowNumber >= 0);
-    const visibleSavedIds = visible.filter((o) => o.rowNumber >= 0).map((o) => o.rowNumber);
+    const allVisible = [...visiblePending, ...visibleApproved];
+    const visibleSavedIds = allVisible.filter((o) => o.rowNumber >= 0).map((o) => o.rowNumber);
     const allVisibleSelected =
       visibleSavedIds.length > 0 && visibleSavedIds.every((id) => state.selectedRows.has(id));
 
@@ -2116,7 +2227,7 @@
             : ""
         }
         <div class="kpi-row">
-          <div class="kpi-card"><div class="kpi-label">Active</div><div class="kpi-value">${state.orders.length}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Active</div><div class="kpi-value">${approvedOrders.length}</div></div>
           <div class="kpi-card"><div class="kpi-label">Open Rev</div><div class="kpi-value notranslate" translate="no">${money(openRev)}</div></div>
           <div class="kpi-card"><div class="kpi-label">Ready/Deliv</div><div class="kpi-value">${completeCnt} / ${deliveredCnt}</div></div>
         </div>
@@ -2171,10 +2282,15 @@
 
         <div class="stack-sm">
           <div class="chip-row">
-            <button type="button" class="chip ${!state.orderStatusFilter ? "active" : ""}" data-status-filter="">All (${state.orders.length})</button>
+            ${
+              pendingOrders.length > 0 || isPendingFilter
+                ? `<button type="button" class="chip pending-chip ${isPendingFilter ? "active" : ""}" data-status-filter="PENDING_REVIEW">Pending (${pendingOrders.length})</button>`
+                : ""
+            }
+            <button type="button" class="chip ${!state.orderStatusFilter ? "active" : ""}" data-status-filter="">All (${approvedOrders.length})</button>
             ${ACTIVE_STATUSES.map(
               (s) =>
-                `<button type="button" class="chip ${state.orderStatusFilter === s ? "active" : ""}" data-status-filter="${s}">${s} (${state.orders.filter((o) => o.status === s).length})</button>`
+                `<button type="button" class="chip ${state.orderStatusFilter === s ? "active" : ""}" data-status-filter="${s}">${s} (${approvedOrders.filter((o) => o.status === s).length})</button>`
             ).join("")}
           </div>
           <div class="input-wrap">
@@ -2208,9 +2324,54 @@
         </div>
     `;
 
-    if (visible.length === 0) {
-      html += `<div class="card empty-state">No active orders matching filter.</div>`;
+    if (allVisible.length === 0) {
+      html += `<div class="card empty-state">${isPendingFilter ? "No customer orders waiting for review." : "No active orders matching filter."}</div>`;
     } else {
+      if (visiblePending.length > 0) {
+        html += `<div class="group-header pending-review">PENDING REVIEW (${visiblePending.length})</div>`;
+        visiblePending.forEach((o) => {
+          const isPendingSave = o.rowNumber < 0;
+          const cleanNote = displayOrderNote(o);
+          const meta = [o.date, cleanNote].filter(Boolean).join(" • ");
+          const item = findCatalogItem(o);
+          const specs = [];
+          if (item) {
+            const g = parseGrams(item.grams) * o.qty;
+            const m = parseDurationMinutes(item.time) * o.qty;
+            if (g > 0) specs.push(formatGrams(g));
+            if (m > 0) specs.push(formatDuration(m));
+          }
+          const isChecked = state.selectedRows.has(o.rowNumber);
+          const cardCls = `card pending-review${isChecked ? " selected-order" : ""}`;
+          html += `
+            <div class="${cardCls}">
+              <div class="row">
+                ${
+                  state.isSelectionMode
+                    ? `<input type="checkbox" class="order-check" data-select-row="${o.rowNumber}" ${isChecked ? "checked" : ""} ${isPendingSave ? "disabled" : ""} />`
+                    : ""
+                }
+                ${thumbHtml(resolveOrderPhotoUrl(o), o.category, o.name)}
+                <div class="flex-1">
+                  <div class="row" style="gap:6px;flex-wrap:wrap;">
+                    <span class="bold" style="font-size:15px;">${esc(o.name)}</span>
+                    <span class="muted bold small">×${o.qty}</span>
+                    <span class="pill pill-new">NEW</span>
+                    ${isPendingSave ? `<span class="pill pill-saving">Saving…</span>` : ""}
+                  </div>
+                  ${meta ? `<div class="muted small">${esc(meta)}</div>` : ""}
+                  ${specs.length ? `<div class="small bold teal" style="margin-top:2px;">${esc(specs.join(" • "))}</div>` : ""}
+                </div>
+                <button type="button" class="price-pill notranslate" translate="no" data-edit-row="${o.rowNumber}">${money(o.price)}</button>
+              </div>
+              <div class="row-between" style="margin-top:12px;gap:8px;">
+                <button type="button" class="btn btn-danger btn-sm" data-del-row="${o.rowNumber}" ${isPendingSave ? "disabled" : ""}>Delete</button>
+                <button type="button" class="btn btn-approve btn-sm" data-approve-row="${o.rowNumber}" ${isPendingSave ? "disabled" : ""}>Approve → Queue</button>
+              </div>
+            </div>`;
+        });
+      }
+
       for (const [status, list] of groups.entries()) {
         if (!state.orderStatusFilter) {
           html += `<div class="group-header">${status.toUpperCase()} (${list.length})</div>`;
@@ -2227,7 +2388,8 @@
             if (g > 0) specs.push(formatGrams(g));
             if (m > 0) specs.push(formatDuration(m));
           }
-          const meta = [o.date, o.note].filter(Boolean).join(" • ");
+          const cleanNote = displayOrderNote(o);
+          const meta = [o.date, cleanNote].filter(Boolean).join(" • ");
 
           const isTestFlag = looksLikeTestOrder(o);
           const isNoNameFlag = isMissingNameOrder(o);
@@ -2309,6 +2471,23 @@
 
     mainContent.querySelectorAll("[data-status-filter]").forEach((btn) => {
       btn.onclick = () => { state.orderStatusFilter = btn.dataset.statusFilter || null; render(); };
+    });
+
+    mainContent.querySelectorAll("[data-approve-row]").forEach((btn) => {
+      btn.onclick = () => {
+        const o = findOrder(btn.dataset.approveRow);
+        if (!o) return;
+        state.approvedFingerprints.add(approvalFingerprint(o));
+        saveApprovedOrders(state.approvedFingerprints);
+        if (
+          state.orderStatusFilter === "PENDING_REVIEW" &&
+          !state.orders.some((ord) => isOrderPendingReview(ord))
+        ) {
+          state.orderStatusFilter = null;
+        }
+        showToast(`Approved "${o.name}" → moved to Queued!`);
+        render();
+      };
     });
 
     const os = document.getElementById("ordersSearch");
@@ -2482,7 +2661,7 @@
                     ${thumbHtml(resolveOrderPhotoUrl(s), s.category, s.name)}
                     <div class="flex-1">
                       <div class="bold">${esc(s.name)} <span class="muted small">×${s.qty}</span></div>
-                      ${s.note ? `<div class="muted small">${esc(s.note)}</div>` : ""}
+                      ${displayOrderNote(s) ? `<div class="muted small">${esc(displayOrderNote(s))}</div>` : ""}
                     </div>
                     <div class="bold green notranslate" translate="no" style="font-size:16px;">${money(s.price)}</div>
                   </div>

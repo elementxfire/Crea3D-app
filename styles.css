@@ -714,6 +714,38 @@ button {
   margin-top: 4px;
 }
 
+.group-header.pending-review {
+  background: var(--orange-soft);
+  color: var(--orange-dark);
+  border: 1px solid rgba(234, 109, 39, 0.35);
+}
+
+.card.pending-review {
+  border-color: rgba(234, 109, 39, 0.55);
+  background: linear-gradient(180deg, rgba(255, 244, 236, 0.55) 0%, #fff 46%);
+}
+
+.chip.pending-chip {
+  background: var(--orange-soft);
+  border-color: rgba(234, 109, 39, 0.45);
+  color: var(--orange-dark);
+}
+
+.chip.pending-chip.active {
+  background: var(--orange-dark);
+  border-color: var(--orange-dark);
+  color: #fff;
+}
+
+.btn-approve {
+  background: var(--teal);
+  color: #fff;
+}
+
+.btn-approve:hover {
+  filter: brightness(1.06);
+}
+
 /* Order Card & Status Stepper */
 .price-pill {
   background: var(--ice);
@@ -834,6 +866,7 @@ button {
 .pill-paid { background: var(--paid-bg); color: var(--paid-fg); }
 .pill-saving { background: var(--orange-soft); color: var(--orange-dark); }
 .pill-test { background: var(--orange-soft); color: var(--orange-dark); border: 1px solid rgba(234, 109, 39, 0.45); }
+.pill-new { background: var(--orange-dark); color: #fff; }
 
 .sync-banner {
   background: var(--ice);
