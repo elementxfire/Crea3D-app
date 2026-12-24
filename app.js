@@ -9,10 +9,14 @@
     admin: "crea3d_admin_cache_v1",
     pwdHash: "crea3d_pwd_hash_v1",
     autoLock: "crea3d_auto_lock_v1",
-    approvedOrders: "crea3d_approved_orders_v1"
+    approvedOrders: "crea3d_approved_orders_v1",
+    savedCart: "crea3d_saved_cart_v1",
+    customerName: "crea3d_customer_name_v1"
   };
 
   const NEW_ORDER_TAG = "[NEW]";
+  const CUSTOM_REQUEST_TAG = "[CUSTOM]";
+  const MAX_SHEET_PHOTO_DATA_URL_CHARS = 36000;
 
   function loadApprovedOrders() {
     try {
@@ -29,6 +33,53 @@
       localStorage.setItem(STORAGE_KEYS.approvedOrders, JSON.stringify(Array.from(set)));
     } catch {
       // Ignore storage quota/private mode errors
+    }
+  }
+
+  function loadSavedCart() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.savedCart);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((c) => c && typeof c.itemName === "string" && c.itemName.trim() && Number(c.qty) > 0)
+        .map((c) => ({
+          itemName: String(c.itemName).trim(),
+          category: String(c.category || ""),
+          photoUrl: String(c.photoUrl || ""),
+          unitPrice: Math.max(0, Number(c.unitPrice) || 0),
+          cost: Math.max(0, Number(c.cost) || 0),
+          qty: Math.max(1, Math.floor(Number(c.qty) || 1)),
+          color: String(c.color || ""),
+          size: String(c.size || ""),
+          printTime: String(c.printTime || "")
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  function persistCart(cart) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.savedCart, JSON.stringify(cart || []));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function loadSavedCustomerName() {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.customerName) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function persistCustomerName(name) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.customerName, String(name || ""));
+    } catch {
+      // Ignore storage quota errors
     }
   }
 
@@ -89,10 +140,12 @@
     priceTier: "SALE",
     unitPriceInput: "0.00",
     quantity: 1,
-    cart: [],
+    cart: loadSavedCart(),
     filamentColor: null,
-    orderNote: "",
+    orderNote: loadSavedCustomerName(),
+    orderOptionalNote: "",
     orderNoteError: "",
+    expandedCartColorIdx: -1,
     submitBanner: "",
     lastSummary: null,
     isSubmitting: false,
@@ -118,10 +171,15 @@
   let activeMutations = 0;
   let pendingSubmissions = 0;
   let isFetching = false;
+  const justAddedTimers = new Map();
+  const justAddedItems = new Set();
+  let savedCustomerName = loadSavedCustomerName();
   let lastServerSnapshot = null;
   let lastStatusTapMs = 0;
   let suppressNextAutoLock = false;
   let uploadTargetItem = null;
+  let uploadingPhotoRowNumber = null;
+  let inspectedDbRowNumber = null;
   let toastTimer = null;
   let mutationChain = Promise.resolve();
 
@@ -188,13 +246,18 @@
   function safeUrl(url) {
     const raw = String(url ?? "").trim();
     if (!raw) return "";
-    const driveMatch =
-      raw.match(/\/d\/([a-zA-Z0-9_-]{10,})/) ||
-      raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
-    if (driveMatch && raw.includes("google.com")) {
-      return `https://drive.google.com/thumbnail?id=${driveMatch[1]}&sz=w600`;
+    if (raw.startsWith("data:image/")) {
+      return raw;
     }
-    if (/^https?:\/\//i.test(raw) || raw.startsWith("data:image/")) {
+    if (raw.includes("google.com") || raw.includes("googleusercontent.com")) {
+      const driveMatch =
+        raw.match(/\/d\/([a-zA-Z0-9_-]{10,})/) ||
+        raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+      if (driveMatch) {
+        return `https://drive.google.com/thumbnail?id=${driveMatch[1]}&sz=w600`;
+      }
+    }
+    if (/^https?:\/\//i.test(raw)) {
       return raw;
     }
     return "";
@@ -253,8 +316,33 @@
     return /^(test|testing|tester|demo)\s*\d*$/.test(cleaned);
   }
 
+  const EMBEDDED_PHOTO_REGEX = /\[IMG:([^\]]+)\]/gi;
+
+  function extractEmbeddedOrderPhotoUrl(rawNote) {
+    const text = String(rawNote || "");
+    const m = text.match(/\[IMG:([^\]]+)\]/i);
+    if (!m) return "";
+    const val = String(m[1] || "").trim();
+    return safeUrl(val);
+  }
+
+  function stripOrderNoteTags(rawNote) {
+    return String(rawNote || "")
+      .replace(EMBEDDED_PHOTO_REGEX, " ")
+      .replace(/\[NEW\]\s*/gi, "")
+      .replace(/\[CUSTOM\]\s*/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
+  function appendEmbeddedOrderPhotoTag(note, photoUrl) {
+    const clean = String(photoUrl || "").trim();
+    if (!clean) return note;
+    return `${note} [IMG:${clean}]`;
+  }
+
   function looksLikeTestOrder(order) {
-    const n = String(order?.note || "").toLowerCase();
+    const n = displayOrderNote(order).toLowerCase();
     return (
       n.includes("test user") ||
       n.includes("test customer") ||
@@ -270,7 +358,66 @@
   }
 
   function displayOrderNote(order) {
-    return String(order?.note || "").replace(/\[NEW\]\s*/gi, "").trim();
+    return stripOrderNoteTags(order?.note);
+  }
+
+  function isCustomRequestOrder(order) {
+    const cat = String(order?.category || "").toLowerCase();
+    const note = String(order?.note || "").toUpperCase();
+    const name = String(order?.name || "").trim().toLowerCase();
+    return (
+      cat === "custom" ||
+      cat === "custom request" ||
+      note.includes(CUSTOM_REQUEST_TAG) ||
+      name.startsWith("custom request")
+    );
+  }
+
+  function extractWhatsAppDigits(order) {
+    const m = displayOrderNote(order).match(/WA:\s*([+\d\s\-()]{7,})/i);
+    if (!m) return "";
+    const digits = m[1].replace(/\D/g, "");
+    return digits.length >= 7 ? digits : "";
+  }
+
+  function parseCustomRequestDetails(order) {
+    const clean = displayOrderNote(order);
+    const segments = clean
+      .split(/\s*•\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let customerName = "";
+    let waDisplay = "";
+    let waDigits = "";
+    const colors = [];
+    const descParts = [];
+
+    for (const seg of segments) {
+      if (/^WA:/i.test(seg)) {
+        const raw = seg.slice(seg.indexOf(":") + 1).trim();
+        waDisplay = raw;
+        waDigits = raw.replace(/\D/g, "");
+      } else if (/^Colors?:/i.test(seg)) {
+        seg
+          .slice(seg.indexOf(":") + 1)
+          .split(",")
+          .map((c) => c.trim())
+          .filter(Boolean)
+          .forEach((c) => colors.push(c));
+      } else if (!customerName) {
+        customerName = seg;
+      } else {
+        descParts.push(seg);
+      }
+    }
+
+    return {
+      customerName,
+      waDisplay,
+      waDigits: waDigits.length >= 7 ? waDigits : "",
+      colors,
+      description: descParts.join("\n")
+    };
   }
 
   function approvalFingerprint(order) {
@@ -345,6 +492,53 @@
     if (h === 0) return `${m}m`;
     if (m === 0) return `${h}h`;
     return `${h}h ${m}m`;
+  }
+
+  /**
+   * Adds 1 hour of cleanup & assembly for every started 4-hour block of print time.
+   * Example: 1h -> 2h, 2h30m -> 3h30m, 4h -> 5h, 5h -> 7h, 8h -> 10h.
+   */
+  function addCleanupBufferMinutes(printMinutes) {
+    if (printMinutes <= 0) return 0;
+    const cleanupHours = Math.max(1, Math.ceil(printMinutes / 240));
+    return printMinutes + cleanupHours * 60;
+  }
+
+  function formatEstimatedBuildTime(rawPrintTime) {
+    const rawMins = parseDurationMinutes(rawPrintTime);
+    if (rawMins <= 0) return "";
+    return `~${formatDuration(addCleanupBufferMinutes(rawMins))}`;
+  }
+
+  function formatTotalEstimatedBuildTime(cartItems) {
+    const totalRaw = (cartItems || []).reduce(
+      (sum, c) => sum + parseDurationMinutes(c.printTime) * (c.qty || 1),
+      0
+    );
+    if (totalRaw <= 0) return "";
+    return `~${formatDuration(addCleanupBufferMinutes(totalRaw))}`;
+  }
+
+  function enrichCartWithCatalog(cart, catalog) {
+    if (!Array.isArray(cart) || !cart.length || !Array.isArray(catalog) || !catalog.length) return;
+    let changed = false;
+    cart.forEach((line) => {
+      if (!line.printTime || !line.size || !line.photoUrl) {
+        const lowerName = String(line.itemName || "").toLowerCase();
+        const match =
+          catalog.find(
+            (it) =>
+              String(it.name || "").toLowerCase() === lowerName &&
+              (!line.category || String(it.category || "").toLowerCase() === String(line.category).toLowerCase())
+          ) || catalog.find((it) => String(it.name || "").toLowerCase() === lowerName);
+        if (match) {
+          if (!line.size && match.size) { line.size = match.size; changed = true; }
+          if (!line.printTime && match.time) { line.printTime = match.time; changed = true; }
+          if (!line.photoUrl && match.photoUrl) { line.photoUrl = match.photoUrl; changed = true; }
+        }
+      }
+    });
+    if (changed) persistCart(cart);
   }
 
   function num(v) {
@@ -652,6 +846,8 @@
 
   function resolveOrderPhotoUrl(order) {
     if (safeUrl(order?.photoUrl)) return order.photoUrl;
+    const embedded = extractEmbeddedOrderPhotoUrl(order?.note);
+    if (embedded) return embedded;
     const matched = findCatalogItem(order);
     return matched?.photoUrl || "";
   }
@@ -722,33 +918,228 @@
 
   // ---------- Modals ----------
 
+  function closeBreakdownPhotoOverlay() {
+    const existing = document.getElementById("breakdownPhotoOverlay");
+    if (existing) existing.remove();
+  }
+
+  function openBreakdownPhotoOverlay(imgSrc, itemName) {
+    closeBreakdownPhotoOverlay();
+    const overlay = document.createElement("div");
+    overlay.id = "breakdownPhotoOverlay";
+    overlay.className = "photo-zoom-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-label", `${itemName} enlarged photo`);
+    overlay.innerHTML = `
+      <div class="photo-zoom-frame">
+        <img src="${esc(imgSrc)}" alt="${esc(itemName)}" />
+        <span class="lightbox-not-actual-size">${esc(getNotActualSizeText())}</span>
+      </div>
+      <div class="photo-zoom-caption">
+        <div class="photo-zoom-title">${esc(itemName)}</div>
+        <div class="photo-zoom-hint">Tap anywhere to return</div>
+      </div>
+    `;
+    overlay.onclick = () => closeBreakdownPhotoOverlay();
+    document.body.appendChild(overlay);
+  }
+
   function closeModal() {
+    closeBreakdownPhotoOverlay();
     modalBackdrop.classList.add("hidden");
-    modalBackdrop.classList.remove("lightbox-mode");
-    modalCard.classList.remove("lightbox-card");
+    modalBackdrop.classList.remove("lightbox-mode", "sheet-mode");
+    modalCard.classList.remove("lightbox-card", "sheet-card", "custom-req-modal");
+    inspectedDbRowNumber = null;
     modalCard.innerHTML = "";
   }
 
   function openModal(html, onBind) {
-    modalBackdrop.classList.remove("lightbox-mode");
-    modalCard.classList.remove("lightbox-card");
+    modalBackdrop.classList.remove("lightbox-mode", "sheet-mode");
+    modalCard.classList.remove("lightbox-card", "sheet-card", "custom-req-modal");
+    inspectedDbRowNumber = null;
     modalCard.innerHTML = html;
     modalBackdrop.classList.remove("hidden");
     if (onBind) onBind(modalCard);
   }
 
+  function openItemBreakdownSheet(item) {
+    if (!item) return;
+    inspectedDbRowNumber = item.rowNumber;
+    const unitCost = Math.max(0, Number(item.cost || 0));
+    const parsedG = parseGrams(item.grams);
+    const materialDisplay = parsedG > 0 ? formatGrams(parsedG) : (item.grams ? String(item.grams).trim() : "—");
+    const materialSub = parsedG > 0
+      ? `${((parsedG / 1000) * 100 >= 1 ? ((parsedG / 1000) * 100).toFixed(0) : ((parsedG / 1000) * 100).toFixed(1))}% of 1kg`
+      : "Filament";
+    const parsedM = parseDurationMinutes(item.time);
+    const timeDisplay = parsedM > 0 ? formatDuration(parsedM) : (item.time ? String(item.time).trim() : "—");
+    const costDisplay = unitCost > 0 ? money(unitCost) : "—";
+
+    const rawTiers = [
+      { key: "sale", label: "Sale", price: Number(item.price || 0) },
+      { key: "amigo", label: "Amigo", price: Number(item.amigo || 0) },
+      { key: "regular", label: "Regular", price: Number(item.regular || 0) }
+    ].map((t) => {
+      const configured = t.price > 0;
+      const profit = configured ? t.price - unitCost : 0;
+      const belowCost = configured && profit < 0;
+      const marginPct = configured ? (profit / t.price) * 100 : 0;
+      const costPct = configured && t.price > 0 ? (unitCost / t.price) * 100 : 0;
+      const costRatio = configured ? Math.min(100, Math.max(0, (unitCost / t.price) * 100)) : 0;
+      const profitRatio = configured ? (belowCost ? 100 : Math.max(0, 100 - costRatio)) : 0;
+      return { ...t, configured, profit, belowCost, marginPct, costPct, costRatio, profitRatio };
+    });
+
+    const positiveTiers = rawTiers.filter((t) => t.configured && t.profit > 0);
+    const bestTierKey = positiveTiers.length
+      ? positiveTiers.reduce((best, cur) => (cur.marginPct > best.marginPct ? cur : best)).key
+      : null;
+
+    const imgSrc = safeUrl(item.photoUrl);
+    const isUploading = uploadingPhotoRowNumber === item.rowNumber;
+
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalCard.classList.remove("lightbox-card");
+    modalBackdrop.classList.add("sheet-mode");
+    modalCard.classList.add("sheet-card");
+
+    modalCard.innerHTML = `
+      <div class="sheet-handle"></div>
+      <div class="sheet-hero">
+        <div class="sheet-hero-thumb${imgSrc ? " tappable" : ""}" id="sheetHeroThumb"${imgSrc ? ' role="button" tabindex="0" aria-label="Enlarge photo"' : ""}>
+          ${
+            imgSrc
+              ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" />`
+              : `<span style="font-size:34px;">${categoryEmoji(item.category)}</span>`
+          }
+        </div>
+        <div class="flex-1" style="min-width:0;">
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+            <span class="pill" style="background:var(--ice);color:var(--teal);">${esc(item.category || "Catalog")}</span>
+            ${item.size ? `<span class="pill" style="background:var(--surface-alt);color:var(--muted);">${esc(String(item.size).trim())}</span>` : ""}
+          </div>
+          <h2 style="font-size:20px;line-height:1.2;color:var(--text);margin:0;">${esc(item.name)}</h2>
+          <div class="muted small" style="margin-top:2px;">Row #${item.rowNumber}</div>
+        </div>
+        <button type="button" class="sheet-close-btn" id="sheetCloseIcon" aria-label="Close breakdown">×</button>
+      </div>
+
+      <div class="sheet-bento">
+        <div class="bento-tile material">
+          <div class="bento-label">Material</div>
+          <div class="bento-value">${esc(materialDisplay)}</div>
+          <div class="bento-sub">${esc(materialSub)}</div>
+        </div>
+        <div class="bento-tile time">
+          <div class="bento-label">Print Time</div>
+          <div class="bento-value">${esc(timeDisplay)}</div>
+          <div class="bento-sub">Est. time</div>
+        </div>
+        <div class="bento-tile cost">
+          <div class="bento-label">Your Cost</div>
+          <div class="bento-value notranslate" translate="no">${esc(costDisplay)}</div>
+          <div class="bento-sub">Per unit</div>
+        </div>
+      </div>
+
+      <div class="tier-section-head">
+        <span class="bold" style="font-size:15px;color:var(--text);">Pricing Tiers &amp; Margins</span>
+        <span class="tier-legend">
+          <span><span class="legend-dot" style="background:var(--orange);"></span>Cost</span>
+          <span><span class="legend-dot" style="background:var(--paid-fg);"></span>Profit</span>
+        </span>
+      </div>
+
+      <div class="tier-list">
+        ${rawTiers
+          .map((t) => {
+            const isBest = t.key === bestTierKey;
+            const cls = `tier-card${isBest ? " best-margin" : t.belowCost ? " below-cost" : ""}`;
+            const profitText = t.belowCost
+              ? `Loss: -${money(Math.abs(t.profit))} (${Math.round(t.marginPct)}%)`
+              : `Profit: +${money(t.profit)} (${Math.round(t.marginPct)}%)`;
+            return `
+              <div class="${cls}">
+                <div class="tier-top">
+                  <div class="tier-badges">
+                    <span class="tier-pill ${t.key}">${esc(t.label)}</span>
+                    ${isBest ? `<span class="tier-pill best">↗ Best Margin</span>` : ""}
+                    ${t.belowCost ? `<span class="tier-pill loss">↘ Below cost</span>` : ""}
+                  </div>
+                  <div class="tier-price notranslate ${t.configured ? "" : "unset"}" translate="no">
+                    ${t.configured ? money(t.price) : "Not set"}
+                  </div>
+                </div>
+                ${
+                  t.configured
+                    ? `<div class="tier-bar-track">
+                        ${
+                          t.belowCost
+                            ? `<div class="tier-bar-seg loss" data-bar-target="100" style="width:0%;"></div>`
+                            : `<div class="tier-bar-seg cost" data-bar-target="${t.costRatio.toFixed(1)}" style="width:0%;"></div>
+                               <div class="tier-bar-seg profit" data-bar-target="${t.profitRatio.toFixed(1)}" style="width:0%;"></div>`
+                        }
+                      </div>
+                      <div class="tier-meta">
+                        <span class="cost-txt notranslate" translate="no">Cost: ${money(unitCost)} (${Math.round(t.costPct)}%)</span>
+                        <span class="${t.belowCost ? "loss-txt" : "profit-txt"} notranslate" translate="no">${profitText}</span>
+                      </div>`
+                    : ""
+                }
+              </div>`;
+          })
+          .join("")}
+      </div>
+
+      <div class="sheet-footer">
+        <button type="button" class="btn btn-outline" id="sheetCloseBtn">Close</button>
+        <button type="button" class="btn btn-primary" id="sheetUpdatePhotoBtn" ${isUploading ? "disabled" : ""}>
+          ${isUploading ? "Uploading…" : "📷 Update Photo"}
+        </button>
+      </div>
+    `;
+
+    modalBackdrop.classList.remove("hidden");
+
+    // Animate dual-segment bars smoothly on open
+    requestAnimationFrame(() => {
+      modalCard.querySelectorAll("[data-bar-target]").forEach((el) => {
+        el.style.width = `${el.dataset.barTarget}%`;
+      });
+    });
+
+    const heroThumb = modalCard.querySelector("#sheetHeroThumb");
+    const closeIcon = modalCard.querySelector("#sheetCloseIcon");
+    const closeBtn = modalCard.querySelector("#sheetCloseBtn");
+    const photoBtn = modalCard.querySelector("#sheetUpdatePhotoBtn");
+    if (heroThumb && imgSrc) {
+      const openBig = () => openBreakdownPhotoOverlay(imgSrc, item.name);
+      heroThumb.onclick = openBig;
+      heroThumb.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openBig();
+        }
+      };
+    }
+    if (closeIcon) closeIcon.onclick = closeModal;
+    if (closeBtn) closeBtn.onclick = closeModal;
+    if (photoBtn) {
+      photoBtn.onclick = () => {
+        uploadTargetItem = item;
+        suppressNextAutoLock = true;
+        photoFileInput.click();
+      };
+    }
+  }
+
   function openPhotoPreview(item) {
     const imgSrc = safeUrl(item.photoUrl);
+    const isAdmin = state.appMode === "ADMIN_DASHBOARD";
+    const estTime = formatEstimatedBuildTime(item.time);
     const inCart = state.cart
       .filter((c) => c.itemName === item.name)
       .reduce((sum, c) => sum + c.qty, 0);
-    const details = [item.category];
-    if (item.size) details.push(item.size);
-    if (item.time) details.push(item.time);
-    if (item.grams) {
-      const g = String(item.grams).trim();
-      details.push(/g$/i.test(g) ? g : `${g}g`);
-    }
 
     modalBackdrop.classList.add("lightbox-mode");
     modalCard.classList.add("lightbox-card");
@@ -768,12 +1159,20 @@
         <div class="lightbox-header">
           <div class="flex-1">
             <div class="lightbox-title">${esc(item.name)}</div>
-            <div class="muted small">${esc(details.join(" • "))}</div>
+            <div class="muted small">${esc(item.category)}</div>
           </div>
           <span class="lightbox-price notranslate" translate="no">${money(item.price)}</span>
         </div>
+        ${
+          item.size || estTime
+            ? `<div class="lightbox-meta-pills">
+                ${item.size ? `<span class="meta-pill meta-pill-size">📏 Size: ${esc(item.size)}</span>` : ""}
+                ${estTime ? `<span class="meta-pill meta-pill-time">⏱ Est. ${esc(estTime)} incl. cleanup</span>` : ""}
+              </div>`
+            : ""
+        }
         <div class="lightbox-actions">
-          <button type="button" class="btn btn-text" id="lbFormBtn">Order Form</button>
+          <button type="button" class="btn btn-text" id="lbFormBtn">${isAdmin ? "Order Form" : "Review Order"}</button>
           <button type="button" class="btn btn-orange flex-1" id="lbAddBtn">+ Add to Order</button>
         </div>
       </div>
@@ -787,7 +1186,9 @@
     if (formBtn) {
       formBtn.onclick = () => {
         closeModal();
-        chooseItem(item);
+        if (isAdmin) {
+          chooseItem(item);
+        }
         state.isGalleryMode = false;
         render();
       };
@@ -805,6 +1206,14 @@
           badge.textContent = `${updatedQty} in order`;
           badge.classList.remove("hidden");
         }
+        addBtn.textContent = "✓ Added!";
+        addBtn.classList.add("added-flash");
+        setTimeout(() => {
+          if (modalCard.contains(addBtn)) {
+            addBtn.textContent = "+ Add to Order";
+            addBtn.classList.remove("added-flash");
+          }
+        }, 1050);
       };
     }
 
@@ -866,14 +1275,619 @@
     }
   }
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !modalBackdrop.classList.contains("hidden")) {
+  function closeOrderPhotoOverlay() {
+    const existing = document.getElementById("orderPhotoOverlay");
+    if (existing) existing.remove();
+  }
+
+  function openOrderPhotoOverlay(photoUrl, title, subtitle = "") {
+    const src = safeUrl(photoUrl);
+    if (!src) return;
+    closeOrderPhotoOverlay();
+    const overlay = document.createElement("div");
+    overlay.id = "orderPhotoOverlay";
+    overlay.className = "photo-zoom-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", title ? `Photo of ${title}` : "Order photo preview");
+    overlay.innerHTML = `
+      <div class="photo-zoom-frame">
+        <img src="${esc(src)}" alt="${esc(title || "Order photo")}" />
+      </div>
+      <div class="photo-zoom-caption">
+        ${title ? `<div class="photo-zoom-title">${esc(title)}</div>` : ""}
+        ${subtitle ? `<div class="small" style="color:rgba(255,255,255,0.82);margin-top:4px;">${esc(subtitle)}</div>` : ""}
+        <div class="photo-zoom-hint">Tap anywhere to close</div>
+      </div>
+    `;
+    overlay.onclick = closeOrderPhotoOverlay;
+    document.body.appendChild(overlay);
+  }
+
+  function openCustomRequestReviewModal(order, isPending) {
+    if (!order) return;
+    const details = parseCustomRequestDetails(order);
+    const photoUrl = resolveOrderPhotoUrl(order);
+    const safePhoto = safeUrl(photoUrl);
+    const isPendingSave = order.rowNumber < 0;
+
+    modalBackdrop.classList.remove("lightbox-mode", "sheet-mode");
+    modalCard.classList.remove("lightbox-card", "sheet-card");
+    modalCard.classList.add("custom-req-modal");
+    inspectedDbRowNumber = null;
+
+    const colorChipsHtml = details.colors
+      .map((name) => {
+        const fc = FILAMENT_COLORS.find((c) => c.label.toLowerCase() === name.toLowerCase());
+        return `<span class="chip active" style="cursor:default;min-height:30px;padding:4px 10px;">
+          ${fc ? `<span class="swatch-dot" style="background:${fc.css};width:11px;height:11px;"></span>` : ""}
+          <span>${esc(name)}</span>
+        </span>`;
+      })
+      .join("");
+
+    modalCard.innerHTML = `
+      <div class="modal-header-row">
+        <div>
+          <h2 style="margin:0;color:var(--teal);font-size:20px;">${esc(order.name)}</h2>
+          <div class="row" style="gap:6px;margin-top:3px;flex-wrap:wrap;">
+            <span class="muted small">${esc([order.date, `×${order.qty}`].filter(Boolean).join(" • "))}</span>
+            <span class="pill ${isPending ? "pill-new" : "pill-custom"}">${isPending ? "Pending Review" : esc(order.status)}</span>
+          </div>
+        </div>
+        <button type="button" class="icon-btn-close" id="crrCloseBtn" aria-label="Close review">✕</button>
+      </div>
+
+      <div class="stack-sm" style="margin-top:12px;">
+        ${
+          safePhoto
+            ? `<button type="button" class="cr-review-hero" id="crrHeroPhotoBtn" aria-label="Expand reference photo">
+                <img src="${esc(safePhoto)}" alt="Custom request reference photo" />
+              </button>`
+            : `<div class="cr-review-no-photo">No reference photo attached</div>`
+        }
+
+        <div class="cr-review-box">
+          <div class="cr-review-label">Customer &amp; Contact</div>
+          <div class="bold" style="font-size:15.5px;">👤 ${esc(details.customerName || "No name provided")}</div>
+          ${
+            details.waDisplay
+              ? `<div class="muted small">WhatsApp</div>
+                 <div class="bold" style="font-size:16px;color:var(--text);">${esc(details.waDisplay)}</div>
+                 <div class="row" style="gap:8px;margin-top:4px;">
+                   ${
+                     details.waDigits
+                       ? `<a class="btn btn-sm flex-1" style="background:var(--paid-fg);color:#fff;text-decoration:none;min-height:44px;" href="https://wa.me/${esc(details.waDigits)}" target="_blank" rel="noopener noreferrer">💬 Message on WhatsApp</a>`
+                       : ""
+                   }
+                   <button type="button" class="btn btn-outline btn-sm" id="crrCopyPhoneBtn" style="min-height:44px;">Copy</button>
+                 </div>`
+              : ""
+          }
+        </div>
+
+        ${
+          details.colors.length > 0
+            ? `<div>
+                <div class="cr-review-label" style="margin-bottom:6px;">Requested Colors</div>
+                <div class="chip-row">${colorChipsHtml}</div>
+              </div>`
+            : ""
+        }
+
+        <div class="cr-review-box white">
+          <div class="cr-review-label">Customer Request / Details</div>
+          <div style="font-size:15px;line-height:1.45;white-space:pre-wrap;color:var(--text);">${esc(details.description || displayOrderNote(order) || "No additional description provided.")}</div>
+        </div>
+
+        <button type="button" class="cr-review-quote" id="crrEditPriceBtn">
+          <div>
+            <div class="cr-review-label" style="color:var(--teal);">Quote Price</div>
+            <div class="bold" style="font-size:17px;">${order.price <= 0 ? "Not quoted yet — tap to set" : money(order.price)}</div>
+          </div>
+          <span class="bold small">${order.price <= 0 ? "Set ✎" : "Edit ✎"}</span>
+        </button>
+
+        <div class="row-between" style="gap:8px;margin-top:4px;">
+          <button type="button" class="btn btn-danger btn-sm" id="crrDeleteBtn" ${isPendingSave ? "disabled" : ""}>Delete</button>
+          ${
+            isPending
+              ? `<button type="button" class="btn btn-approve btn-sm flex-1" id="crrApproveBtn" ${isPendingSave ? "disabled" : ""}>Approve → Queue</button>`
+              : `<button type="button" class="btn btn-primary btn-sm" id="crrDoneBtn">Done</button>`
+          }
+        </div>
+      </div>
+    `;
+    modalBackdrop.classList.remove("hidden");
+
+    modalCard.querySelector("#crrCloseBtn")?.addEventListener("click", closeModal);
+    modalCard.querySelector("#crrDoneBtn")?.addEventListener("click", closeModal);
+    modalCard.querySelector("#crrHeroPhotoBtn")?.addEventListener("click", () => {
+      openOrderPhotoOverlay(photoUrl, order.name, details.customerName || displayOrderNote(order));
+    });
+    modalCard.querySelector("#crrCopyPhoneBtn")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(details.waDisplay);
+        showToast("Number copied!");
+      } catch (_) {
+        showToast(details.waDisplay);
+      }
+    });
+    modalCard.querySelector("#crrEditPriceBtn")?.addEventListener("click", () => {
+      if (isPendingSave) { showToast("Still saving order…"); return; }
+      openModal(
+        `<h2>Edit Order Total</h2>
+         <p class="muted small">Edit total price for "${esc(order.name)}" (×${order.qty}):</p>
+         <input id="editPriceDraft" class="input" type="number" step="0.01" min="0" inputmode="decimal" value="${order.price.toFixed(2)}" />
+         <div class="modal-actions">
+           <button type="button" class="btn btn-text" id="mCancel">Cancel</button>
+           <button type="button" class="btn btn-primary" id="mSave">Save</button>
+         </div>`,
+        (card) => {
+          card.querySelector("#mCancel").onclick = closeModal;
+          card.querySelector("#mSave").onclick = () => {
+            const p = parseFloat(card.querySelector("#editPriceDraft").value);
+            if (Number.isFinite(p) && p >= 0) {
+              closeModal();
+              updateOrderPrice(order, p);
+            }
+          };
+        }
+      );
+    });
+    modalCard.querySelector("#crrDeleteBtn")?.addEventListener("click", () => {
+      if (isPendingSave) { showToast("Still saving order…"); return; }
+      openModal(
+        `<h2>Delete Active Order?</h2>
+         <p class="muted small">Delete active order for "${esc(order.name)}"? This cannot be undone.</p>
+         <div class="modal-actions">
+           <button type="button" class="btn btn-text" id="mCancel">Cancel</button>
+           <button type="button" class="btn btn-danger" id="mDel">Delete</button>
+         </div>`,
+        (card) => {
+          card.querySelector("#mCancel").onclick = closeModal;
+          card.querySelector("#mDel").onclick = () => { closeModal(); deleteActiveOrder(order); };
+        }
+      );
+    });
+    modalCard.querySelector("#crrApproveBtn")?.addEventListener("click", () => {
       closeModal();
+      state.approvedFingerprints.add(approvalFingerprint(order));
+      saveApprovedOrders(state.approvedFingerprints);
+      if (
+        state.orderStatusFilter === "PENDING_REVIEW" &&
+        !state.orders.some((ord) => isOrderPendingReview(ord))
+      ) {
+        state.orderStatusFilter = null;
+      }
+      showToast(`Approved "${order.name}" → moved to Queued!`);
+      render();
+    });
+  }
+
+  async function compressImageFileForSheet(file) {
+    if (!file) throw new Error("No image selected.");
+
+    let bitmap = null;
+    let drawable = null;
+    let srcW = 0;
+    let srcH = 0;
+
+    // Prefer createImageBitmap with EXIF orientation support when available.
+    if (typeof createImageBitmap === "function") {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+        drawable = bitmap;
+        srcW = bitmap.width || 1;
+        srcH = bitmap.height || 1;
+      } catch (_) {
+        try {
+          bitmap = await createImageBitmap(file);
+          drawable = bitmap;
+          srcW = bitmap.width || 1;
+          srcH = bitmap.height || 1;
+        } catch (__) {
+          bitmap = null;
+        }
+      }
+    }
+
+    if (!drawable) {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read that image."));
+        reader.readAsDataURL(file);
+      });
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () =>
+          reject(new Error("Could not open that photo format. Try a JPEG/PNG or screenshot."));
+        el.src = dataUrl;
+      });
+      drawable = img;
+      srcW = img.naturalWidth || img.width || 1;
+      srcH = img.naturalHeight || img.height || 1;
+    }
+
+    try {
+      const attempts = [
+        [480, 0.64],
+        [440, 0.56],
+        [400, 0.5],
+        [360, 0.44],
+        [320, 0.38],
+        [280, 0.34],
+        [240, 0.28],
+        [200, 0.26],
+        [160, 0.24]
+      ];
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas is unavailable.");
+
+      let best = "";
+      for (const [dim, q] of attempts) {
+        const scale = Math.min(1, dim / Math.max(srcW, srcH));
+        const w = Math.max(1, Math.round(srcW * scale));
+        const h = Math.max(1, Math.round(srcH * scale));
+        canvas.width = w;
+        canvas.height = h;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(drawable, 0, 0, w, h);
+
+        const out = canvas.toDataURL("image/jpeg", q);
+        best = out;
+        if (out.length <= MAX_SHEET_PHOTO_DATA_URL_CHARS) {
+          return out;
+        }
+      }
+      if (best && best.length <= 42000) return best;
+      throw new Error("Photo is too large to send. Try cropping it or taking a screenshot.");
+    } finally {
+      if (bitmap && typeof bitmap.close === "function") {
+        try { bitmap.close(); } catch (_) {}
+      }
+    }
+  }
+
+  function openCustomRequestModal() {
+    const parts = (savedCustomerName || state.orderNote || "").trim().split(/\s+/).filter(Boolean);
+    let draft = {
+      firstName: parts[0] || "",
+      lastName: parts.slice(1).join(" "),
+      whatsapp: "",
+      description: "",
+      colors: new Set(),
+      photoDataUrl: "",
+      photoBusy: false,
+      photoError: "",
+      formError: "",
+      submitting: false
+    };
+
+    const renderCustomModal = () => {
+      const selectedColors = Array.from(draft.colors);
+      modalCard.innerHTML = `
+        <div class="modal-header-row">
+          <div>
+            <h2 style="margin:0;color:var(--teal);font-size:20px;">Custom Print Request</h2>
+            <p class="muted small" style="margin:3px 0 0;">Send us a photo &amp; details for a custom quote</p>
+          </div>
+          <div class="row" style="gap:6px;flex-shrink:0;">
+            <button type="button" class="cr-done-btn hidden" id="crDoneBtn">Done</button>
+            <button type="button" class="icon-btn-close" id="crCloseBtn" aria-label="Close custom request">✕</button>
+          </div>
+        </div>
+
+        <div class="stack-sm" style="margin-top:12px;">
+          <div>
+            <label class="field-label">Reference Picture (Optional)</label>
+            <input type="file" id="crPhotoInput" accept="image/*" class="hidden" />
+            ${
+              draft.photoDataUrl
+                ? `<div class="custom-photo-preview-wrap">
+                    <img src="${esc(draft.photoDataUrl)}" alt="Reference preview" class="custom-photo-preview" />
+                    <div class="row" style="gap:8px;margin-top:8px;">
+                      <button type="button" class="btn btn-outline btn-sm flex-1" id="crChangePhotoBtn" ${draft.photoBusy ? "disabled" : ""}>Change Photo</button>
+                      <button type="button" class="btn btn-danger btn-sm" id="crRemovePhotoBtn" ${draft.photoBusy ? "disabled" : ""}>Remove</button>
+                    </div>
+                  </div>`
+                : `<button type="button" class="custom-photo-box" id="crPickPhotoBtn" ${draft.photoBusy ? "disabled" : ""}>
+                    <span class="custom-photo-icon" aria-hidden="true">📷</span>
+                    <span class="bold" style="font-size:14px;">${draft.photoBusy ? "Preparing photo…" : "Add a Reference Photo"}</span>
+                    <span class="muted small">Tap to choose from Photos or Camera</span>
+                  </button>`
+            }
+            ${draft.photoError ? `<div class="field-error">${esc(draft.photoError)}</div>` : ""}
+          </div>
+
+          <div class="custom-name-grid">
+            <div>
+              <label class="field-label" for="crFirstName">First Name *</label>
+              <input id="crFirstName" class="input" type="text" autocomplete="given-name" enterkeyhint="next" placeholder="First" value="${esc(draft.firstName)}" />
+            </div>
+            <div>
+              <label class="field-label" for="crLastName">Last Name *</label>
+              <input id="crLastName" class="input" type="text" autocomplete="family-name" enterkeyhint="next" placeholder="Last" value="${esc(draft.lastName)}" />
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label" for="crWhatsApp">WhatsApp Number *</label>
+            <input id="crWhatsApp" class="input" type="tel" autocomplete="tel" inputmode="tel" enterkeyhint="next" placeholder="+1 555 123 4567" value="${esc(draft.whatsapp)}" />
+            <div class="muted small" style="margin-top:3px;">We’ll message you here with your quote</div>
+          </div>
+
+          <div>
+            <label class="field-label" for="crDesc">Description &amp; Details *</label>
+            <textarea id="crDesc" class="input review-textarea" rows="3" placeholder="Size, quantity, link, deadline, or anything else we should know…">${esc(draft.description)}</textarea>
+          </div>
+
+          <div>
+            <div class="row-between" style="margin-bottom:5px;">
+              <label class="field-label" style="margin:0;">Color Options (Optional)</label>
+              ${selectedColors.length > 0 ? `<span class="small bold teal">${esc(selectedColors.join(", "))}</span>` : ""}
+            </div>
+            <div class="chip-row">
+              ${FILAMENT_COLORS.map(
+                (col) => `
+                <button type="button" class="chip ${draft.colors.has(col.label) ? "active" : ""}" data-cr-color="${esc(col.label)}">
+                  <span class="swatch-dot" style="background:${col.css};"></span>
+                  <span>${esc(col.label)}</span>
+                </button>`
+              ).join("")}
+            </div>
+          </div>
+
+          ${draft.formError ? `<div class="field-error" style="font-size:13px;">${esc(draft.formError)}</div>` : ""}
+
+          <div class="modal-actions" style="margin-top:6px;">
+            <button type="button" class="btn btn-text" id="crCancelBtn" ${draft.submitting ? "disabled" : ""}>Cancel</button>
+            <button type="button" class="btn btn-orange flex-1" id="crSubmitBtn" ${draft.submitting || draft.photoBusy ? "disabled" : ""}>
+              ${draft.submitting ? "Sending…" : "Send Request"}
+            </button>
+          </div>
+        </div>
+      `;
+
+      const dismissActiveKeyboard = () => {
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
+          ae.blur();
+        }
+      };
+
+      const doneBtn = modalCard.querySelector("#crDoneBtn");
+      if (doneBtn) {
+        doneBtn.onclick = () => {
+          dismissActiveKeyboard();
+          doneBtn.classList.add("hidden");
+        };
+      }
+
+      const bindInputs = () => {
+        const fn = modalCard.querySelector("#crFirstName");
+        const ln = modalCard.querySelector("#crLastName");
+        const wa = modalCard.querySelector("#crWhatsApp");
+        const ds = modalCard.querySelector("#crDesc");
+        if (fn) fn.oninput = (e) => { draft.firstName = e.target.value; draft.formError = ""; };
+        if (ln) ln.oninput = (e) => { draft.lastName = e.target.value; draft.formError = ""; };
+        if (wa) wa.oninput = (e) => { draft.whatsapp = e.target.value; draft.formError = ""; };
+        if (ds) ds.oninput = (e) => { draft.description = e.target.value; draft.formError = ""; };
+
+        const advanceOnEnter = (el, nextEl) => {
+          if (!el || !nextEl) return;
+          el.onkeydown = (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              nextEl.focus();
+            }
+          };
+        };
+        advanceOnEnter(fn, ln);
+        advanceOnEnter(ln, wa);
+        advanceOnEnter(wa, ds);
+
+        [fn, ln, wa, ds].forEach((el) => {
+          if (!el) return;
+          el.addEventListener("focus", () => {
+            if (doneBtn) doneBtn.classList.remove("hidden");
+          });
+          el.addEventListener("blur", () => {
+            setTimeout(() => {
+              const cur = document.activeElement;
+              const stillInInput =
+                cur &&
+                modalCard.contains(cur) &&
+                (cur.tagName === "INPUT" || cur.tagName === "TEXTAREA");
+              if (doneBtn && !stillInInput) doneBtn.classList.add("hidden");
+            }, 80);
+          });
+        });
+      };
+      bindInputs();
+
+      const closeFn = () => {
+        dismissActiveKeyboard();
+        closeModal();
+      };
+      modalCard.querySelector("#crCloseBtn")?.addEventListener("click", closeFn);
+      modalCard.querySelector("#crCancelBtn")?.addEventListener("click", closeFn);
+
+      const fileInput = modalCard.querySelector("#crPhotoInput");
+      const openPicker = () => {
+        dismissActiveKeyboard();
+        if (fileInput) {
+          suppressNextAutoLock = true;
+          fileInput.click();
+        }
+      };
+      modalCard.querySelector("#crPickPhotoBtn")?.addEventListener("click", openPicker);
+      modalCard.querySelector("#crChangePhotoBtn")?.addEventListener("click", openPicker);
+      modalCard.querySelector("#crRemovePhotoBtn")?.addEventListener("click", () => {
+        dismissActiveKeyboard();
+        draft.photoDataUrl = "";
+        draft.photoError = "";
+        renderCustomModal();
+      });
+
+      if (fileInput) {
+        fileInput.onchange = async () => {
+          const file = fileInput.files?.[0];
+          fileInput.value = "";
+          if (!file) return;
+          draft.photoBusy = true;
+          draft.photoError = "";
+          renderCustomModal();
+          try {
+            draft.photoDataUrl = await compressImageFileForSheet(file);
+          } catch (err) {
+            draft.photoError = err?.message || "Could not process that photo.";
+          } finally {
+            draft.photoBusy = false;
+            renderCustomModal();
+          }
+        };
+      }
+
+      modalCard.querySelectorAll("[data-cr-color]").forEach((btn) => {
+        btn.onclick = () => {
+          dismissActiveKeyboard();
+          const col = btn.dataset.crColor;
+          if (draft.colors.has(col)) draft.colors.delete(col);
+          else draft.colors.add(col);
+          renderCustomModal();
+        };
+      });
+
+      modalCard.querySelector("#crSubmitBtn")?.addEventListener("click", async () => {
+        const first = draft.firstName.trim();
+        const last = draft.lastName.trim();
+        const waRaw = draft.whatsapp.trim();
+        const waDigits = waRaw.replace(/\D/g, "");
+        const desc = draft.description.trim();
+
+        if (!first || !last) {
+          draft.formError = "Please enter both your first and last name.";
+          renderCustomModal();
+          return;
+        }
+        const fullName = `${first} ${last}`;
+        if (isBlockedTestCustomerName(fullName)) {
+          draft.formError = "Please enter a real name before submitting.";
+          renderCustomModal();
+          return;
+        }
+        if (waDigits.length < 7) {
+          draft.formError = "Please enter a valid WhatsApp number (at least 7 digits).";
+          renderCustomModal();
+          return;
+        }
+        if (!desc) {
+          draft.formError = "Please describe what you’d like us to print.";
+          renderCustomModal();
+          return;
+        }
+
+        draft.submitting = true;
+        draft.formError = "";
+        renderCustomModal();
+
+        const noteParts = [
+          NEW_ORDER_TAG,
+          CUSTOM_REQUEST_TAG,
+          fullName,
+          `WA: ${waRaw}`
+        ];
+        if (draft.colors.size > 0) {
+          noteParts.push(`Colors: ${Array.from(draft.colors).join(", ")}`);
+        }
+        noteParts.push(desc);
+        const baseNote = noteParts.join(" • ");
+        const note = appendEmbeddedOrderPhotoTag(baseNote, draft.photoDataUrl || "");
+
+        try {
+          const res = await rpcCall("submitOrderBatch", {
+            payload: {
+              items: [
+                {
+                  itemName: "Custom Request",
+                  category: "Custom",
+                  photoUrl: draft.photoDataUrl || "",
+                  unitPrice: 0,
+                  cost: 0,
+                  qty: 1
+                }
+              ],
+              note,
+              status: "Queued",
+              adminPassword: ""
+            }
+          });
+          savedCustomerName = fullName;
+          persistCustomerName(fullName);
+          if (state.appMode === "CUSTOMER_ORDER") {
+            state.orderNote = fullName;
+          }
+          const tag = res?.workOrderTag ? ` (${res.workOrderTag})` : "";
+          state.submitBanner = `Custom request${tag} sent! We’ll message ${fullName} on WhatsApp soon.`;
+          closeModal();
+          showToast("Custom request sent!");
+          render();
+        } catch (err) {
+          draft.submitting = false;
+          draft.formError = err?.message || "Could not send request. Please try again.";
+          renderCustomModal();
+        }
+      });
+    };
+
+    modalBackdrop.classList.remove("lightbox-mode", "sheet-mode");
+    modalCard.classList.remove("lightbox-card", "sheet-card");
+    modalCard.classList.add("custom-req-modal");
+    inspectedDbRowNumber = null;
+    renderCustomModal();
+    modalBackdrop.classList.remove("hidden");
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (document.getElementById("orderPhotoOverlay")) {
+        closeOrderPhotoOverlay();
+        return;
+      }
+      if (document.getElementById("breakdownPhotoOverlay")) {
+        closeBreakdownPhotoOverlay();
+        return;
+      }
+      if (!modalBackdrop.classList.contains("hidden")) {
+        closeModal();
+      }
     }
   });
 
+  // Tap outside any typing field to dismiss the mobile keyboard
+  document.addEventListener("pointerdown", (e) => {
+    const ae = document.activeElement;
+    if (!ae || (ae.tagName !== "INPUT" && ae.tagName !== "TEXTAREA")) return;
+    if (ae.type === "checkbox" || ae.type === "radio" || ae.type === "file") return;
+    if (e.target.closest("input, textarea, select, [contenteditable='true'], label")) return;
+    if (e.target === modalBackdrop) return;
+    ae.blur();
+  });
+
   modalBackdrop.addEventListener("click", (e) => {
-    if (e.target === modalBackdrop) closeModal();
+    if (e.target === modalBackdrop) {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
+        ae.blur();
+        return;
+      }
+      closeModal();
+    }
   });
 
   // ---------- Sync & Auth ----------
@@ -900,6 +1914,7 @@
         const res = await rpcCall("getPublicCatalog");
         const items = Array.isArray(res?.items) ? res.items.map(normalizeItem) : [];
         state.items = items;
+        enrichCartWithCatalog(state.cart, items);
         saveCatalogCache(items);
         lastSyncMs = Date.now();
         if (showFeedback) showToast(`Catalog updated (${items.length} items)`);
@@ -1029,12 +2044,30 @@
 
   // ---------- Order Actions ----------
 
+  function flashAddedFeedback(itemName) {
+    justAddedItems.add(itemName);
+    const prev = justAddedTimers.get(itemName);
+    if (prev) clearTimeout(prev);
+    const t = setTimeout(() => {
+      justAddedItems.delete(itemName);
+      justAddedTimers.delete(itemName);
+      if (state.isGalleryMode) render();
+    }, 1050);
+    justAddedTimers.set(itemName, t);
+  }
+
   function quickAddToCart(item) {
-    const existing = state.cart.find(
-      (c) => c.itemName === item.name && Math.abs(c.unitPrice - item.price) < 0.001
-    );
+    const existing =
+      state.cart.find(
+        (c) => c.itemName === item.name && Math.abs(c.unitPrice - item.price) < 0.001 && !c.color
+      ) ||
+      state.cart.find(
+        (c) => c.itemName === item.name && Math.abs(c.unitPrice - item.price) < 0.001
+      );
     if (existing) {
       existing.qty += 1;
+      if (!existing.size && item.size) existing.size = item.size;
+      if (!existing.printTime && item.time) existing.printTime = item.time;
     } else {
       state.cart.push({
         itemName: item.name,
@@ -1042,11 +2075,54 @@
         photoUrl: item.photoUrl,
         unitPrice: item.price,
         cost: item.cost,
-        qty: 1
+        qty: 1,
+        color: "",
+        size: item.size || "",
+        printTime: item.time || ""
       });
     }
     state.submitBanner = "";
+    persistCart(state.cart);
+    flashAddedFeedback(item.name);
     showToast(`Added "${item.name}" to order`);
+    render();
+  }
+
+  function decrementGalleryItem(item) {
+    for (let i = state.cart.length - 1; i >= 0; i--) {
+      const c = state.cart[i];
+      if (c.itemName === item.name) {
+        c.qty -= 1;
+        if (c.qty <= 0) state.cart.splice(i, 1);
+        persistCart(state.cart);
+        render();
+        return;
+      }
+    }
+  }
+
+  function setCartItemColor(idx, colorLabel) {
+    const target = state.cart[idx];
+    if (!target) return;
+    const nextColor =
+      !colorLabel || target.color.toLowerCase() === String(colorLabel).toLowerCase()
+        ? ""
+        : String(colorLabel).trim();
+    const mergeIdx = state.cart.findIndex(
+      (c, i) =>
+        i !== idx &&
+        c.itemName === target.itemName &&
+        Math.abs(c.unitPrice - target.unitPrice) < 0.001 &&
+        String(c.color || "").toLowerCase() === nextColor.toLowerCase()
+    );
+    if (mergeIdx >= 0) {
+      state.cart[mergeIdx].qty += target.qty;
+      state.cart.splice(idx, 1);
+    } else {
+      target.color = nextColor;
+    }
+    state.expandedCartColorIdx = -1;
+    persistCart(state.cart);
     render();
   }
 
@@ -1066,11 +2142,17 @@
     const item = state.selectedItem;
     const price = currentUnitPrice();
     const qty = Math.max(1, state.quantity);
+    const color = state.filamentColor || "";
     const existing = state.cart.find(
-      (c) => c.itemName === item.name && Math.abs(c.unitPrice - price) < 0.001
+      (c) =>
+        c.itemName === item.name &&
+        Math.abs(c.unitPrice - price) < 0.001 &&
+        String(c.color || "").toLowerCase() === color.toLowerCase()
     );
     if (existing) {
       existing.qty += qty;
+      if (!existing.size && item.size) existing.size = item.size;
+      if (!existing.printTime && item.time) existing.printTime = item.time;
     } else {
       state.cart.push({
         itemName: item.name,
@@ -1078,7 +2160,10 @@
         photoUrl: item.photoUrl,
         unitPrice: price,
         cost: item.cost,
-        qty
+        qty,
+        color,
+        size: item.size || "",
+        printTime: item.time || ""
       });
     }
     state.selectedItem = null;
@@ -1088,6 +2173,7 @@
     state.unitPriceInput = "0.00";
     state.quantity = 1;
     state.submitBanner = "";
+    persistCart(state.cart);
     showToast(`Added "${item.name}" to order`);
     render();
   }
@@ -1101,9 +2187,11 @@
     );
     lines.push(`Date: ${summary.dateLabel}`, "");
     summary.items.forEach((it) => {
-      lines.push(`• ${it.qty}× ${it.itemName} (${money(it.unitPrice)} ea) — ${money(it.unitPrice * it.qty)}`);
+      const colorBit = it.color ? ` — ${it.color}` : "";
+      lines.push(`• ${it.qty}× ${it.itemName}${colorBit} (${money(it.unitPrice)} ea) — ${money(it.unitPrice * it.qty)}`);
     });
-    if (summary.note) lines.push("", `Note: ${summary.note}`);
+    const cleanNote = stripOrderNoteTags(summary.note);
+    if (cleanNote) lines.push("", `Note: ${cleanNote}`);
     lines.push("", `Total: ${money(summary.totalAmount)}`, "", "Thank you for ordering with Crea3D!");
     return lines.join("\n");
   }
@@ -1141,7 +2229,7 @@
       if (inputEl) inputEl.focus();
       return;
     }
-    if (state.cart.length > 0 && state.selectedItem) {
+    if (state.appMode === "ADMIN_DASHBOARD" && state.cart.length > 0 && state.selectedItem) {
       openModal(
         `<h2>Include selected item?</h2>
          <p class="muted small">Include "${esc(state.selectedItem.name)}" (${state.quantity}×) along with the ${cartTotalUnits()} item(s) already in your order?</p>
@@ -1166,8 +2254,9 @@
   }
 
   function performSubmitOrder(includeSelected) {
+    const isAdminNow = state.appMode === "ADMIN_DASHBOARD";
     const toSend = state.cart.map((c) => ({ ...c }));
-    if (includeSelected && state.selectedItem) {
+    if (isAdminNow && includeSelected && state.selectedItem) {
       const sel = state.selectedItem;
       const obj = {
         itemName: sel.name,
@@ -1178,13 +2267,16 @@
         qty: Math.max(1, state.quantity)
       };
       const ex = toSend.find(
-        (c) => c.itemName === obj.itemName && Math.abs(c.unitPrice - obj.unitPrice) < 0.001
+        (c) =>
+          c.itemName === obj.itemName &&
+          Math.abs(c.unitPrice - obj.unitPrice) < 0.001 &&
+          String(c.color || "").toLowerCase() === String(obj.color || "").toLowerCase()
       );
       if (ex) ex.qty += obj.qty;
       else toSend.push(obj);
     }
     if (toSend.length === 0) {
-      showToast("Please select an item first.");
+      showToast("Please add at least one item first.");
       return;
     }
 
@@ -1201,14 +2293,29 @@
       if (inputEl) inputEl.focus();
       return;
     }
+    const extraNote = state.orderOptionalNote.trim();
     const chosenColor = state.filamentColor || "";
-    const baseNote = !chosenColor
-      ? rawNote
-      : rawNote.toLowerCase().includes(chosenColor.toLowerCase())
-      ? rawNote
-      : `${rawNote} • Color: ${chosenColor}`;
+    const noteParts = [rawNote];
+    const combinedLower = `${rawNote} ${extraNote}`.toLowerCase();
+    const coloredItems = toSend.filter((c) => c.color && c.color.trim());
+    if (coloredItems.length > 0) {
+      if (toSend.length === 1) {
+        const sc = coloredItems[0].color.trim();
+        if (!combinedLower.includes(sc.toLowerCase())) noteParts.push(`Color: ${sc}`);
+      } else {
+        noteParts.push(
+          `Colors: ${coloredItems.map((c) => `${c.qty}× ${c.itemName} (${c.color.trim()})`).join(", ")}`
+        );
+      }
+    } else if (chosenColor && !combinedLower.includes(chosenColor.toLowerCase())) {
+      noteParts.push(`Color: ${chosenColor}`);
+    }
+    if (extraNote) {
+      noteParts.push(extraNote);
+    }
+    const baseNote = noteParts.join(" • ");
 
-    const wasAdmin = state.appMode === "ADMIN_DASHBOARD";
+    const wasAdmin = isAdminNow;
     const note =
       wasAdmin || baseNote.toUpperCase().includes(NEW_ORDER_TAG)
         ? baseNote
@@ -1241,7 +2348,9 @@
       state.orders = [...optimisticRows, ...state.orders];
     }
     state.cart = [];
-    state.orderNote = "";
+    state.expandedCartColorIdx = -1;
+    state.orderNote = wasAdmin ? "" : rawNote;
+    state.orderOptionalNote = "";
     state.orderNoteError = "";
     state.filamentColor = null;
     state.selectedItem = null;
@@ -1249,6 +2358,11 @@
     state.unitPriceInput = "0.00";
     state.quantity = 1;
     state.priceTier = "SALE";
+    persistCart([]);
+    if (!wasAdmin) {
+      savedCustomerName = rawNote;
+      persistCustomerName(rawNote);
+    }
     state.submitBanner = initialBanner;
     state.lastSummary = {
       submissionId: subId,
@@ -1307,7 +2421,9 @@
         if (state.cart.length === 0 && !state.selectedItem) {
           state.cart = toSend;
           state.orderNote = rawNote;
+          state.orderOptionalNote = extraNote;
           state.filamentColor = chosenColor || null;
+          persistCart(state.cart);
         }
         if (state.submitBanner === initialBanner) state.submitBanner = "";
         if (state.lastSummary?.submissionId === subId) state.lastSummary = null;
@@ -1444,12 +2560,89 @@
     });
   }
 
+  async function replaceOrderWithNewPrice(pwd, original, newTotalPrice, origTotalCost) {
+    const safeQty = Math.max(1, Number(original.qty || 1));
+    let beforeSnap = lastServerSnapshot;
+    if (!beforeSnap || !Array.isArray(beforeSnap.orders)) {
+      beforeSnap = normalizeSnapshot(await rpcCall("getAdminData", { password: pwd }));
+    }
+    const beforeRows = new Set(beforeSnap.orders.map((o) => o.rowNumber));
+    const oldTarget = beforeSnap.orders.find((o) => ordersMatchFingerprint(o, original)) || original;
+
+    const createRes = await rpcCall("submitOrderBatch", {
+      payload: {
+        items: [
+          {
+            itemName: original.name,
+            category: original.category || "",
+            photoUrl: original.photoUrl || "",
+            unitPrice: newTotalPrice / safeQty,
+            cost: origTotalCost / safeQty,
+            qty: safeQty
+          }
+        ],
+        note: original.note || "",
+        status: "Queued",
+        adminPassword: pwd
+      }
+    });
+
+    const afterCreate = createRes && Array.isArray(createRes.orders)
+      ? normalizeSnapshot(createRes)
+      : normalizeSnapshot(await rpcCall("getAdminData", { password: pwd }));
+
+    const candidates = afterCreate.orders.filter(
+      (o) =>
+        !beforeRows.has(o.rowNumber) &&
+        o.name.toLowerCase() === original.name.toLowerCase() &&
+        o.qty === safeQty &&
+        Math.abs(o.price - newTotalPrice) < 0.05
+    );
+    const cleanOrigNote = displayOrderNote(original).toLowerCase();
+    const createdRow =
+      candidates.find((o) => cleanOrigNote && String(o.note || "").toLowerCase().includes(cleanOrigNote)) ||
+      candidates.reduce((best, cur) => (!best || cur.rowNumber > best.rowNumber ? cur : best), null);
+
+    if (!createdRow) {
+      throw new Error("Could not verify updated order row — original kept unchanged.");
+    }
+
+    let afterStatus = afterCreate;
+    if (original.status && original.status !== "Queued") {
+      const statusRes = await rpcCall("updateOrderStatus", {
+        password: pwd,
+        rowNumber: createdRow.rowNumber,
+        newStatus: original.status
+      });
+      if (statusRes && (Array.isArray(statusRes.orders) || Array.isArray(statusRes.pastSales))) {
+        afterStatus = normalizeSnapshot(statusRes);
+      } else {
+        afterStatus = {
+          ...afterCreate,
+          orders: afterCreate.orders.map((o) =>
+            o.rowNumber === createdRow.rowNumber ? { ...o, status: original.status } : o
+          )
+        };
+      }
+    }
+    lastServerSnapshot = afterStatus;
+
+    // Delete old row ONLY after replacement row is safely created and status restored
+    const finalSnap = await deleteOrderWithShiftRetry(pwd, oldTarget);
+    return {
+      snap: finalSnap,
+      newFp: approvalFingerprint({ ...createdRow, status: original.status })
+    };
+  }
+
   function updateOrderPrice(order, newPrice) {
     if (!sessionPassword || order.rowNumber < 0) return;
+    if (Math.abs(newPrice - order.price) < 0.005) return;
     const pwd = sessionPassword;
     const estCost = Math.max(0, order.price - order.profit);
     const oldPrice = order.price;
     const oldProfit = order.profit;
+    const wasApproved = state.approvedFingerprints.has(approvalFingerprint(order));
 
     state.orders = state.orders.map((o) =>
       o.rowNumber === order.rowNumber
@@ -1459,19 +2652,42 @@
     activeMutations++;
     updateSyncFlags();
     saveAdminCache({ items: state.items, orders: state.orders, pastSales: state.pastSales });
-    showToast(`Price updated → ${money(newPrice)}`);
+    showToast(`Updating price → ${money(newPrice)}…`);
     render();
 
     queueMutation(async () => {
       try {
         const row = resolveRowNumber(order, lastServerSnapshot?.orders);
-        await rpcCall("updateOrderPrice", {
-          password: pwd,
-          rowNumber: row,
-          expectedName: order.name,
-          newTotalPrice: newPrice
-        });
+        let replaced = null;
+        try {
+          await rpcCall("updateOrderPrice", {
+            password: pwd,
+            rowNumber: row,
+            expectedName: order.name,
+            newTotalPrice: newPrice
+          });
+        } catch (err) {
+          const msg = String(err?.message || "").toLowerCase();
+          if (!msg.includes("unknown action")) throw err;
+          replaced = await replaceOrderWithNewPrice(pwd, order, newPrice, estCost);
+        }
         activeMutations = Math.max(0, activeMutations - 1);
+        if (replaced && replaced.snap) {
+          lastServerSnapshot = replaced.snap;
+          saveAdminCache(replaced.snap);
+          if (wasApproved && replaced.newFp) {
+            state.approvedFingerprints.add(replaced.newFp);
+            saveApprovedOrders(state.approvedFingerprints);
+          }
+          if (activeMutations === 0 && state.appMode === "ADMIN_DASHBOARD") {
+            state.items = replaced.snap.items;
+            state.orders = replaced.snap.orders;
+            state.pastSales = replaced.snap.pastSales;
+            state.selectedRows.delete(order.rowNumber);
+            state.lastSyncedLabel = currentTimeLabel();
+          }
+        }
+        showToast(`Price updated → ${money(newPrice)}`);
       } catch (e) {
         activeMutations = Math.max(0, activeMutations - 1);
         state.orders = state.orders.map((o) =>
@@ -1706,7 +2922,9 @@
     if (!file || !target || !sessionPassword) return;
 
     isFetching = true;
+    uploadingPhotoRowNumber = target.rowNumber;
     updateSyncFlags();
+    if (inspectedDbRowNumber === target.rowNumber) openItemBreakdownSheet(target);
     showToast(`Uploading photo for ${target.name}…`);
     try {
       const base64DataUrl = await resizeImageToDataUrl(file);
@@ -1732,8 +2950,13 @@
       showToast(`Photo upload error: ${e.message}`);
     } finally {
       isFetching = false;
+      uploadingPhotoRowNumber = null;
       updateSyncFlags();
       render();
+      if (inspectedDbRowNumber === target.rowNumber) {
+        const refreshed = state.items.find((it) => it.rowNumber === target.rowNumber);
+        if (refreshed) openItemBreakdownSheet(refreshed);
+      }
     }
   });
 
@@ -1765,8 +2988,20 @@
     let html = `
       <div class="mode-switcher">
         <button type="button" class="mode-tab ${state.isGalleryMode ? "active" : ""}" id="tabGallery">Visual Gallery</button>
-        <button type="button" class="mode-tab ${!state.isGalleryMode ? "active" : ""}" id="tabForm">Order Form${units > 0 ? ` (${units})` : ""}</button>
+        <button type="button" class="mode-tab ${!state.isGalleryMode ? "active" : ""}" id="tabForm">${isAdmin ? "Order Form" : "Review"}${units > 0 ? ` (${units})` : ""}</button>
       </div>
+      ${
+        !isAdmin
+          ? `<button type="button" class="custom-req-banner" id="openCustomRequestBtn">
+              <span class="custom-req-icon" aria-hidden="true">✨</span>
+              <span class="flex-1" style="text-align:left;">
+                <span class="custom-req-title">Custom Print Request</span>
+                <span class="custom-req-sub">Send a photo &amp; details for a custom quote</span>
+              </span>
+              <span class="custom-req-arrow" aria-hidden="true">→</span>
+            </button>`
+          : ""
+      }
     `;
 
     if (state.isGalleryMode) {
@@ -1792,19 +3027,35 @@
                     .map((it, idx) => {
                       const imgSrc = safeUrl(it.photoUrl);
                       const inCart = qtyByName.get(it.name) || 0;
+                      const isFlashing = justAddedItems.has(it.name);
+                      const estTime = formatEstimatedBuildTime(it.time);
+                      const specParts = [];
+                      if (it.size) specParts.push(it.size);
+                      if (estTime) specParts.push(`Est. ${estTime}`);
                       return `
                         <div class="gallery-card">
                           <div class="gallery-img-box" data-pick-idx="${idx}">
                             ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(it.name)}" loading="lazy" />` : `<span class="gallery-placeholder">${categoryEmoji(it.category)}</span>`}
                             <span class="price-badge notranslate" translate="no">${money(it.price)}</span>
                             ${imgSrc ? `<span class="not-actual-size-badge">${esc(getNotActualSizeText())}</span>` : ""}
-                            ${inCart > 0 ? `<span class="cart-badge-pill">${inCart} in cart</span>` : ""}
+                            ${inCart > 0 ? `<span class="cart-badge-pill${isFlashing ? " badge-pop" : ""}">${inCart} in order</span>` : ""}
                           </div>
                           <div class="gallery-body">
                             <div class="gallery-title">${esc(it.name)}</div>
                             <div class="gallery-cat">${esc(it.category)}</div>
+                            ${specParts.length ? `<div class="gallery-meta">${esc(specParts.join(" • "))}</div>` : ""}
                             <div class="gallery-actions">
-                              <button type="button" class="btn btn-orange-soft btn-sm flex-1" data-quick-idx="${idx}">+ Add</button>
+                              ${
+                                isFlashing
+                                  ? `<button type="button" class="btn btn-sm flex-1 gallery-add-btn added-flash" data-quick-idx="${idx}">✓ Added!</button>`
+                                  : inCart > 0
+                                  ? `<div class="gallery-stepper">
+                                      <button type="button" class="gallery-step-btn" data-gallery-dec="${idx}" aria-label="Remove one ${esc(it.name)}">−</button>
+                                      <span class="gallery-step-count">${inCart} in order</span>
+                                      <button type="button" class="gallery-step-btn plus" data-quick-idx="${idx}" aria-label="Add one more ${esc(it.name)}">+</button>
+                                    </div>`
+                                  : `<button type="button" class="btn btn-orange-soft btn-sm flex-1 gallery-add-btn" data-quick-idx="${idx}">+ Add</button>`
+                              }
                             </div>
                           </div>
                         </div>`;
@@ -1812,6 +3063,140 @@
                     .join("")}
                 </div>`
           }
+        </div>
+      `;
+    } else if (!isAdmin) {
+      const successHtml = state.submitBanner
+        ? `<div class="success-banner review-success">
+            <div class="bold">${esc(state.submitBanner)}</div>
+            ${
+              state.lastSummary
+                ? `<button type="button" class="btn btn-outline btn-block" id="shareSummaryBtn" style="color:var(--paid-fg);border-color:rgba(27,126,67,0.45);">Share Order Summary</button>`
+                : ""
+            }
+          </div>`
+        : "";
+
+      const totalEstTime = formatTotalEstimatedBuildTime(state.cart);
+      const itemsSectionHtml =
+        state.cart.length === 0
+          ? `<div class="card review-empty">
+              <div class="review-empty-icon" aria-hidden="true">🛍️</div>
+              <div class="review-empty-title">Your order is empty</div>
+              <div class="muted small">Browse the Visual Gallery and tap <strong>+ Add</strong> on any item you’d like.</div>
+              <button type="button" class="btn btn-primary" id="browseGalleryBtn">Browse Visual Gallery</button>
+            </div>`
+          : `<div class="card review-card">
+              <div class="row-between review-card-head">
+                <span class="review-section-title">Items (${units})</span>
+                <button type="button" class="btn-text-danger small bold" id="clearCartBtn">Clear All</button>
+              </div>
+              <div class="review-item-list">
+                ${state.cart
+                  .map((c, i) => {
+                    const estTime = formatEstimatedBuildTime(c.printTime);
+                    const subParts = [money(c.unitPrice) + " each"];
+                    if (c.size) subParts.push(c.size);
+                    if (estTime) subParts.push(`Est. ${estTime}`);
+                    const colorDef = c.color
+                      ? FILAMENT_COLORS.find((fc) => fc.label.toLowerCase() === c.color.toLowerCase())
+                      : null;
+                    const isColorOpen = state.expandedCartColorIdx === i;
+                    return `
+                  <div class="review-item-block${i < state.cart.length - 1 ? " with-divider" : ""}">
+                    <div class="review-item-row">
+                      ${thumbHtml(c.photoUrl, c.category, c.itemName, true)}
+                      <div class="review-item-meta">
+                        <div class="review-item-name">${esc(c.itemName)}</div>
+                        <div class="muted small notranslate" translate="no">${esc(subParts.join(" • "))}</div>
+                        <button type="button" class="review-color-toggle${c.color ? " has-color" : ""}" data-toggle-color-idx="${i}">
+                          ${colorDef ? `<span class="swatch-dot" style="background:${colorDef.css};width:11px;height:11px;"></span>` : ""}
+                          <span>${c.color ? `Color: ${esc(c.color)}` : "Choose color (optional)"}</span>
+                          <span class="muted" style="font-size:10px;">${isColorOpen ? "▲" : "▼"}</span>
+                        </button>
+                      </div>
+                      <div class="review-item-right">
+                        <div class="review-qty-pill">
+                          <button type="button" class="review-qty-btn" data-cart-dec="${i}" aria-label="Decrease quantity of ${esc(c.itemName)}">−</button>
+                          <span class="review-qty-val">${c.qty}</span>
+                          <button type="button" class="review-qty-btn" data-cart-inc="${i}" aria-label="Increase quantity of ${esc(c.itemName)}">+</button>
+                        </div>
+                        <div class="review-line-total notranslate" translate="no">${money(c.unitPrice * c.qty)}</div>
+                      </div>
+                    </div>
+                    ${
+                      isColorOpen
+                        ? `<div class="review-color-tray">
+                            <div class="chip-row">
+                              <button type="button" class="chip ${!c.color ? "active" : ""}" data-item-color-idx="${i}" data-item-color="">Any</button>
+                              ${FILAMENT_COLORS.map(
+                                (col) => `
+                                <button type="button" class="chip ${c.color && c.color.toLowerCase() === col.label.toLowerCase() ? "active" : ""}" data-item-color-idx="${i}" data-item-color="${esc(col.label)}">
+                                  <span class="swatch-dot" style="background:${col.css};"></span>
+                                  <span>${esc(col.label)}</span>
+                                </button>`
+                              ).join("")}
+                            </div>
+                          </div>`
+                        : ""
+                    }
+                  </div>`;
+                  })
+                  .join("")}
+              </div>
+              <button type="button" class="btn btn-orange-soft btn-block review-add-more" id="addMoreItemsBtn">+ Add More Items</button>
+            </div>`;
+
+      html += `
+        <div class="review-stack">
+          ${successHtml}
+
+          <div class="review-header">
+            <div class="flex-1">
+              <h2 class="review-title">Confirm Your Order</h2>
+              <p class="muted small">Check your items, pick colors if you’d like, and add your name below.</p>
+            </div>
+            ${units > 0 ? `<span class="review-count-pill">${units} ${units === 1 ? "item" : "items"}</span>` : ""}
+          </div>
+
+          ${itemsSectionHtml}
+
+          <div class="card review-card stack-md">
+            <div class="review-section-title">Your Details</div>
+
+            <div>
+              <label class="field-label" for="orderNoteInput">Your Name *</label>
+              <input id="orderNoteInput" class="input${state.orderNoteError ? " error" : ""}" type="text" autocomplete="name" placeholder="Enter your name" value="${esc(state.orderNote)}" />
+              ${
+                state.orderNoteError
+                  ? `<div class="field-error">${esc(state.orderNoteError)}</div>`
+                  : `<div class="muted small" style="margin-top:4px;">Required so we know who placed this order</div>`
+              }
+            </div>
+
+            <div>
+              <label class="field-label" for="orderOptionalNoteInput">Note (Optional)</label>
+              <textarea id="orderOptionalNoteInput" class="input review-textarea" rows="3" placeholder="Special requests, pickup timing, gift note…">${esc(state.orderOptionalNote)}</textarea>
+            </div>
+          </div>
+
+          <div class="review-total-card">
+            <div class="row-between" style="align-items:flex-end;">
+              <div>
+                <div class="review-total-label">Order Total</div>
+                <div class="review-total-sub">${units > 0 ? `${units} ${units === 1 ? "item" : "items"} selected` : "No items added yet"}</div>
+                ${totalEstTime ? `<div class="review-est-time">⏱ Est. ${esc(totalEstTime)} incl. cleanup</div>` : ""}
+              </div>
+              <div class="review-total-amount notranslate" translate="no">${money(cartTotalAmount())}</div>
+            </div>
+            <button type="button" class="btn review-submit-btn btn-block" id="submitOrderBtn" ${state.cart.length > 0 ? "" : "disabled"}>
+              ${
+                state.cart.length > 0
+                  ? `Submit Order • ${money(cartTotalAmount())}`
+                  : "Submit Order"
+              }
+            </button>
+          </div>
         </div>
       `;
     } else {
@@ -1920,7 +3305,7 @@
                       ${thumbHtml(c.photoUrl, c.category, c.itemName, true)}
                       <div class="flex-1">
                         <div class="bold" style="font-size:13.5px;">${esc(c.itemName)}</div>
-                        <div class="muted small">${money(c.unitPrice)} each</div>
+                        <div class="muted small">${money(c.unitPrice)} each${c.color ? ` • ${esc(c.color)}` : ""}</div>
                       </div>
                       <button type="button" class="qty-btn" style="width:34px;height:34px;" data-cart-dec="${i}">−</button>
                       <span class="bold">${c.qty}</span>
@@ -1950,13 +3335,18 @@
           </div>
 
           <div>
-            <label class="field-label" for="orderNoteInput">Customer Name *</label>
-            <input id="orderNoteInput" class="input${state.orderNoteError ? " error" : ""}" type="text" placeholder="Enter your name (required), plus any note" value="${esc(state.orderNote)}" />
+            <label class="field-label" for="orderNoteInput">Your Name *</label>
+            <input id="orderNoteInput" class="input${state.orderNoteError ? " error" : ""}" type="text" placeholder="Enter customer name" value="${esc(state.orderNote)}" />
             ${
               state.orderNoteError
                 ? `<div class="field-error">${esc(state.orderNoteError)}</div>`
                 : `<div class="muted small" style="margin-top:4px;">Required so we know who placed this order</div>`
             }
+          </div>
+
+          <div>
+            <label class="field-label" for="orderOptionalNoteInput">Note (Optional)</label>
+            <textarea id="orderOptionalNoteInput" class="input review-textarea" rows="2" placeholder="Special requests, pickup timing, gift note…">${esc(state.orderOptionalNote)}</textarea>
           </div>
 
           <div class="total-banner">
@@ -1993,6 +3383,8 @@
     // Bind events
     document.getElementById("tabGallery").onclick = () => { state.isGalleryMode = true; render(); };
     document.getElementById("tabForm").onclick = () => { state.isGalleryMode = false; render(); };
+    const customReqBtn = document.getElementById("openCustomRequestBtn");
+    if (customReqBtn) customReqBtn.onclick = openCustomRequestModal;
 
     mainContent.querySelectorAll("[data-cat]").forEach((btn) => {
       btn.onclick = () => {
@@ -2026,6 +3418,12 @@
         el.onclick = () => {
           const it = filtered[Number(el.dataset.quickIdx)];
           if (it) quickAddToCart(it);
+        };
+      });
+      mainContent.querySelectorAll("[data-gallery-dec]").forEach((el) => {
+        el.onclick = () => {
+          const it = filtered[Number(el.dataset.galleryDec)];
+          if (it) decrementGalleryItem(it);
         };
       });
     } else {
@@ -2077,18 +3475,36 @@
         if (totalVal && state.cart.length === 0) totalVal.textContent = money(displayOrderTotal());
       };
 
-      document.getElementById("qtyMinus").onclick = () => { state.quantity = Math.max(1, state.quantity - 1); render(); };
-      document.getElementById("qtyPlus").onclick = () => { state.quantity = Math.min(999, state.quantity + 1); render(); };
-      document.getElementById("addToCartBtn").onclick = addSelectedToCart;
+      const qMinus = document.getElementById("qtyMinus");
+      if (qMinus) qMinus.onclick = () => { state.quantity = Math.max(1, state.quantity - 1); render(); };
+      const qPlus = document.getElementById("qtyPlus");
+      if (qPlus) qPlus.onclick = () => { state.quantity = Math.min(999, state.quantity + 1); render(); };
+      const addCartBtn = document.getElementById("addToCartBtn");
+      if (addCartBtn) addCartBtn.onclick = addSelectedToCart;
+
+      const browseBtn = document.getElementById("browseGalleryBtn");
+      if (browseBtn) browseBtn.onclick = () => { state.isGalleryMode = true; render(); };
+      const addMoreBtn = document.getElementById("addMoreItemsBtn");
+      if (addMoreBtn) addMoreBtn.onclick = () => { state.isGalleryMode = true; render(); };
 
       const clrCart = document.getElementById("clearCartBtn");
-      if (clrCart) clrCart.onclick = () => { state.cart = []; render(); };
+      if (clrCart) clrCart.onclick = () => {
+        state.cart = [];
+        state.expandedCartColorIdx = -1;
+        persistCart([]);
+        render();
+      };
 
       mainContent.querySelectorAll("[data-cart-dec]").forEach((b) => {
         b.onclick = () => {
           const i = Number(b.dataset.cartDec);
           state.cart[i].qty -= 1;
-          if (state.cart[i].qty <= 0) state.cart.splice(i, 1);
+          if (state.cart[i].qty <= 0) {
+            state.cart.splice(i, 1);
+            if (state.expandedCartColorIdx === i) state.expandedCartColorIdx = -1;
+            else if (state.expandedCartColorIdx > i) state.expandedCartColorIdx -= 1;
+          }
+          persistCart(state.cart);
           render();
         };
       });
@@ -2096,7 +3512,23 @@
         b.onclick = () => {
           const i = Number(b.dataset.cartInc);
           state.cart[i].qty += 1;
+          persistCart(state.cart);
           render();
+        };
+      });
+
+      mainContent.querySelectorAll("[data-toggle-color-idx]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.toggleColorIdx);
+          state.expandedCartColorIdx = state.expandedCartColorIdx === i ? -1 : i;
+          render();
+        };
+      });
+
+      mainContent.querySelectorAll("[data-item-color-idx]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.itemColorIdx);
+          setCartItemColor(i, btn.dataset.itemColor || "");
         };
       });
 
@@ -2109,26 +3541,40 @@
       });
 
       const noteInput = document.getElementById("orderNoteInput");
-      noteInput.oninput = (e) => {
-        state.orderNote = e.target.value;
-        if (state.orderNoteError && state.orderNote.trim()) {
-          state.orderNoteError = "";
-          noteInput.classList.remove("error");
-          const errEl = noteInput.parentElement?.querySelector(".field-error");
-          if (errEl) {
-            errEl.className = "muted small";
-            errEl.style.marginTop = "4px";
-            errEl.textContent = "Required so we know who placed this order";
+      if (noteInput) {
+        noteInput.oninput = (e) => {
+          state.orderNote = e.target.value;
+          if (!isAdmin) {
+            savedCustomerName = e.target.value;
+            persistCustomerName(e.target.value);
           }
-        }
-      };
+          if (state.orderNoteError && state.orderNote.trim()) {
+            state.orderNoteError = "";
+            noteInput.classList.remove("error");
+            const errEl = noteInput.parentElement?.querySelector(".field-error");
+            if (errEl) {
+              errEl.className = "muted small";
+              errEl.style.marginTop = "4px";
+              errEl.textContent = "Required so we know who placed this order";
+            }
+          }
+        };
+      }
+
+      const optNoteInput = document.getElementById("orderOptionalNoteInput");
+      if (optNoteInput) {
+        optNoteInput.oninput = (e) => {
+          state.orderOptionalNote = e.target.value;
+        };
+      }
 
       const shareBtn = document.getElementById("shareSummaryBtn");
       if (shareBtn && state.lastSummary) {
         shareBtn.onclick = () => shareOrderSummary(state.lastSummary);
       }
 
-      document.getElementById("submitOrderBtn").onclick = requestSubmitOrder;
+      const submitBtn = document.getElementById("submitOrderBtn");
+      if (submitBtn) submitBtn.onclick = requestSubmitOrder;
     }
   }
 
@@ -2343,27 +3789,47 @@
           }
           const isChecked = state.selectedRows.has(o.rowNumber);
           const cardCls = `card pending-review${isChecked ? " selected-order" : ""}`;
+          const resolvedPhoto = resolveOrderPhotoUrl(o);
+          const isCustom = isCustomRequestOrder(o);
+          const waDigits = extractWhatsAppDigits(o);
           html += `
-            <div class="${cardCls}">
+            <div class="${cardCls}${isCustom ? " custom-clickable" : ""}" ${isCustom ? `data-review-custom-row="${o.rowNumber}" data-review-pending="1"` : ""}>
               <div class="row">
                 ${
                   state.isSelectionMode
                     ? `<input type="checkbox" class="order-check" data-select-row="${o.rowNumber}" ${isChecked ? "checked" : ""} ${isPendingSave ? "disabled" : ""} />`
                     : ""
                 }
-                ${thumbHtml(resolveOrderPhotoUrl(o), o.category, o.name)}
-                <div class="flex-1">
-                  <div class="row" style="gap:6px;flex-wrap:wrap;">
+                ${
+                  isCustom
+                    ? `<button type="button" class="order-thumb-btn" data-review-custom-row="${o.rowNumber}" data-review-pending="1" aria-label="Review ${esc(o.name)}">${thumbHtml(resolvedPhoto, o.category, o.name)}</button>`
+                    : safeUrl(resolvedPhoto)
+                    ? `<button type="button" class="order-thumb-btn" data-view-photo-row="${o.rowNumber}" aria-label="View photo for ${esc(o.name)}">${thumbHtml(resolvedPhoto, o.category, o.name)}</button>`
+                    : thumbHtml(resolvedPhoto, o.category, o.name)
+                }
+                <div class="flex-1" style="min-width:0;">
+                  <div class="row" style="gap:6px;align-items:baseline;">
                     <span class="bold" style="font-size:15px;">${esc(o.name)}</span>
                     <span class="muted bold small">×${o.qty}</span>
+                  </div>
+                  <div class="badge-wrap-row">
                     <span class="pill pill-new">NEW</span>
+                    ${isCustom ? `<span class="pill pill-custom">CUSTOM</span>` : ""}
                     ${isPendingSave ? `<span class="pill pill-saving">Saving…</span>` : ""}
                   </div>
-                  ${meta ? `<div class="muted small">${esc(meta)}</div>` : ""}
+                  ${meta ? `<div class="muted small" style="margin-top:3px;">${esc(meta)}</div>` : ""}
                   ${specs.length ? `<div class="small bold teal" style="margin-top:2px;">${esc(specs.join(" • "))}</div>` : ""}
                 </div>
                 <button type="button" class="price-pill notranslate" translate="no" data-edit-row="${o.rowNumber}">${money(o.price)}</button>
               </div>
+              ${
+                isCustom || waDigits
+                  ? `<div class="order-action-chips" style="margin-top:10px;">
+                      ${isCustom ? `<button type="button" class="order-chip-btn order-chip-review" data-review-custom-row="${o.rowNumber}" data-review-pending="1">👁 Review Request</button>` : ""}
+                      ${waDigits ? `<a class="order-chip-btn order-chip-wa" href="https://wa.me/${esc(waDigits)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>` : ""}
+                    </div>`
+                  : ""
+              }
               <div class="row-between" style="margin-top:12px;gap:8px;">
                 <button type="button" class="btn btn-danger btn-sm" data-del-row="${o.rowNumber}" ${isPendingSave ? "disabled" : ""}>Delete</button>
                 <button type="button" class="btn btn-approve btn-sm" data-approve-row="${o.rowNumber}" ${isPendingSave ? "disabled" : ""}>Approve → Queue</button>
@@ -2396,28 +3862,52 @@
           const isFlagged = isTestFlag || isNoNameFlag;
           const isChecked = state.selectedRows.has(o.rowNumber);
           const cardCls = `card${isChecked ? " selected-order" : isFlagged ? " flagged-test" : ""}`;
+          const resolvedPhoto = resolveOrderPhotoUrl(o);
+          const isCustom = isCustomRequestOrder(o);
+          const waDigits = extractWhatsAppDigits(o);
           html += `
-            <div class="${cardCls}">
+            <div class="${cardCls}${isCustom ? " custom-clickable" : ""}" ${isCustom ? `data-review-custom-row="${o.rowNumber}" data-review-pending="0"` : ""}>
               <div class="row">
                 ${
                   state.isSelectionMode
                     ? `<input type="checkbox" class="order-check" data-select-row="${o.rowNumber}" ${isChecked ? "checked" : ""} ${isPending ? "disabled" : ""} />`
                     : ""
                 }
-                ${thumbHtml(resolveOrderPhotoUrl(o), o.category, o.name)}
-                <div class="flex-1">
-                  <div class="row" style="gap:6px;flex-wrap:wrap;">
+                ${
+                  isCustom
+                    ? `<button type="button" class="order-thumb-btn" data-review-custom-row="${o.rowNumber}" data-review-pending="0" aria-label="Review ${esc(o.name)}">${thumbHtml(resolvedPhoto, o.category, o.name)}</button>`
+                    : safeUrl(resolvedPhoto)
+                    ? `<button type="button" class="order-thumb-btn" data-view-photo-row="${o.rowNumber}" aria-label="View photo for ${esc(o.name)}">${thumbHtml(resolvedPhoto, o.category, o.name)}</button>`
+                    : thumbHtml(resolvedPhoto, o.category, o.name)
+                }
+                <div class="flex-1" style="min-width:0;">
+                  <div class="row" style="gap:6px;align-items:baseline;">
                     <span class="bold" style="font-size:15px;">${esc(o.name)}</span>
                     <span class="muted bold small">×${o.qty}</span>
-                    ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : isNoNameFlag ? `<span class="pill pill-test">NO NAME?</span>` : ""}
-                    ${isPending ? `<span class="pill pill-saving">Saving…</span>` : ""}
                   </div>
-                  ${meta ? `<div class="muted small">${esc(meta)}</div>` : ""}
+                  ${
+                    isCustom || isTestFlag || isNoNameFlag || isPending
+                      ? `<div class="badge-wrap-row">
+                          ${isCustom ? `<span class="pill pill-custom">CUSTOM</span>` : ""}
+                          ${isTestFlag ? `<span class="pill pill-test">TEST?</span>` : isNoNameFlag ? `<span class="pill pill-test">NO NAME?</span>` : ""}
+                          ${isPending ? `<span class="pill pill-saving">Saving…</span>` : ""}
+                        </div>`
+                      : ""
+                  }
+                  ${meta ? `<div class="muted small" style="margin-top:3px;">${esc(meta)}</div>` : ""}
                   ${specs.length ? `<div class="small bold teal" style="margin-top:2px;">${esc(specs.join(" • "))}</div>` : ""}
                 </div>
                 <button type="button" class="price-pill notranslate" translate="no" data-edit-row="${o.rowNumber}">${money(o.price)}</button>
                 <button type="button" class="delete-icon-btn" data-del-row="${o.rowNumber}" aria-label="Delete order">🗑</button>
               </div>
+              ${
+                isCustom || waDigits
+                  ? `<div class="order-action-chips" style="margin-top:10px;">
+                      ${isCustom ? `<button type="button" class="order-chip-btn order-chip-review" data-review-custom-row="${o.rowNumber}" data-review-pending="0">👁 Review Request</button>` : ""}
+                      ${waDigits ? `<a class="order-chip-btn order-chip-wa" href="https://wa.me/${esc(waDigits)}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>` : ""}
+                    </div>`
+                  : ""
+              }
 
               <div class="stepper">
                 ${STATUS_LIST.map((step, i) => {
@@ -2471,6 +3961,29 @@
 
     mainContent.querySelectorAll("[data-status-filter]").forEach((btn) => {
       btn.onclick = () => { state.orderStatusFilter = btn.dataset.statusFilter || null; render(); };
+    });
+
+    mainContent.querySelectorAll("[data-view-photo-row]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const o = findOrder(btn.dataset.viewPhotoRow);
+        if (!o) return;
+        const url = resolveOrderPhotoUrl(o);
+        if (!safeUrl(url)) return;
+        openOrderPhotoOverlay(url, o.name, displayOrderNote(o));
+      };
+    });
+
+    mainContent.querySelectorAll("[data-review-custom-row]").forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest("button[data-edit-row], button[data-del-row], button[data-approve-row], button[data-step-row], input[data-select-row], a.order-chip-wa")) {
+          return;
+        }
+        e.stopPropagation();
+        const o = findOrder(el.dataset.reviewCustomRow);
+        if (!o) return;
+        openCustomRequestReviewModal(o, el.dataset.reviewPending === "1");
+      };
     });
 
     mainContent.querySelectorAll("[data-approve-row]").forEach((btn) => {
@@ -2634,7 +4147,7 @@
       (s) =>
         !q ||
         s.name.toLowerCase().includes(q) ||
-        s.note.toLowerCase().includes(q) ||
+        displayOrderNote(s).toLowerCase().includes(q) ||
         s.paidDate.toLowerCase().includes(q) ||
         s.date.toLowerCase().includes(q)
     );
@@ -2752,13 +4265,15 @@
             : visible
                 .map(
                   (it, idx) => `
-                <div class="card row">
+                <div class="card row db-item-card" data-inspect-idx="${idx}" role="button" tabindex="0">
                   ${thumbHtml(it.photoUrl, it.category, it.name)}
-                  <div class="flex-1">
+                  <div class="flex-1" style="min-width:0;">
                     <div class="bold">${esc(it.name)}</div>
                     <div class="muted small">${esc(it.category)} • ${money(it.price)}${it.grams ? ` • ${esc(it.grams)}` : ""}</div>
+                    <div class="muted" style="font-size:11px;margin-top:2px;">Tap for breakdown</div>
                   </div>
                   <button type="button" class="btn btn-outline btn-sm" data-upload-idx="${idx}">Set Photo</button>
+                  <span class="db-chevron" aria-hidden="true">›</span>
                 </div>`
                 )
                 .join("")
@@ -2782,8 +4297,19 @@
     mainContent.querySelectorAll("[data-dbcat]").forEach((btn) => {
       btn.onclick = () => { state.dbCategory = btn.dataset.dbcat; render(); };
     });
+    mainContent.querySelectorAll("[data-inspect-idx]").forEach((card) => {
+      const openCard = () => openItemBreakdownSheet(visible[Number(card.dataset.inspectIdx)]);
+      card.onclick = openCard;
+      card.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openCard();
+        }
+      };
+    });
     mainContent.querySelectorAll("[data-upload-idx]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         uploadTargetItem = visible[Number(btn.dataset.uploadIdx)];
         suppressNextAutoLock = true;
         photoFileInput.click();
@@ -3043,6 +4569,9 @@
     customerViewHeaderBtn.onclick = () => {
       state.appMode = "CUSTOMER_ORDER";
       state.isGalleryMode = true;
+      if (savedCustomerName && !state.orderNote.trim()) {
+        state.orderNote = savedCustomerName;
+      }
       window.scrollTo({ top: 0, behavior: "instant" });
       render();
     };

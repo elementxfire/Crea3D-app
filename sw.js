@@ -1,4 +1,4 @@
-const CACHE_NAME = "crea3d-pwa-v13";
+const CACHE_NAME = "crea3d-pwa-v22";
 const APP_SHELL = [
   "./",
   "./index.html",
