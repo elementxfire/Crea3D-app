@@ -131,8 +131,16 @@
     orders: [],
     pastSales: [],
 
-    // Order entry
+    // Order entry & Public Tracker
     isGalleryMode: true,
+    customerViewTab: "GALLERY", // "GALLERY" | "REVIEW" | "TRACKER"
+    publicOrders: [],
+    publicTrackerStatus: "IDLE", // "IDLE" | "READY" | "UNAVAILABLE" | "ERROR"
+    publicTrackerError: "",
+    isLoadingPublicOrders: false,
+    publicOrdersUpdatedLabel: "",
+    trackerSearch: "",
+    trackerStatusFilter: null,
     selectedCategory: "All",
     itemSearch: "",
     isDropdownOpen: false,
@@ -439,6 +447,56 @@
 
   function isMissingNameOrder(order) {
     return !displayOrderNote(order);
+  }
+
+  function extractPublicRequesterName(order) {
+    const clean = displayOrderNote(order);
+    if (!clean) return "Customer";
+    const segments = clean
+      .split(/\s*•\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const candidate =
+      segments.find(
+        (seg) =>
+          !/^(WA|Color|Colors|WhatsApp|Phone|Tel|Note):/i.test(seg)
+      ) || "";
+    const stripped = candidate
+      .replace(/(?:WA|WhatsApp|Phone|Tel):\s*[+\d\s\-()]{5,}/gi, "")
+      .replace(/\+?\d[\d\s\-()]{6,}\d/g, "")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[\s\-•,;|]+|[\s\-•,;|]+$/g, "")
+      .trim();
+    return (stripped || "Customer").slice(0, 36);
+  }
+
+  function extractRequestedColorTag(order) {
+    const clean = displayOrderNote(order);
+    if (!clean) return "";
+    const colorSeg = clean
+      .split(/\s*•\s*/)
+      .map((s) => s.trim())
+      .find((s) => /^Colors?:/i.test(s));
+    if (!colorSeg) return "";
+    return colorSeg.slice(colorSeg.indexOf(":") + 1).trim();
+  }
+
+  function getTrackerOrders() {
+    if (state.publicTrackerStatus === "READY") {
+      return state.publicOrders.filter((o) => o.status !== "Paid");
+    }
+    if (Array.isArray(state.orders) && state.orders.length > 0) {
+      return state.orders.filter((o) => o.status !== "Paid");
+    }
+    return [];
+  }
+
+  function isTrackerUsingAdminPreview() {
+    return (
+      state.publicTrackerStatus !== "READY" &&
+      state.publicOrders.length === 0 &&
+      state.orders.some((o) => o.status !== "Paid")
+    );
   }
 
   function categoryEmoji(cat) {
@@ -1917,7 +1975,11 @@
         enrichCartWithCatalog(state.cart, items);
         saveCatalogCache(items);
         lastSyncMs = Date.now();
-        if (showFeedback) showToast(`Catalog updated (${items.length} items)`);
+        if (state.customerViewTab === "TRACKER") {
+          await refreshPublicOrders(showFeedback);
+        } else if (showFeedback) {
+          showToast(`Catalog updated (${items.length} items)`);
+        }
       }
     } catch (e) {
       if (showFeedback || state.items.length === 0) {
@@ -1926,6 +1988,39 @@
     } finally {
       isFetching = false;
       updateSyncFlags();
+      render();
+    }
+  }
+
+  async function refreshPublicOrders(showFeedback = true) {
+    if (state.isLoadingPublicOrders) return;
+    state.isLoadingPublicOrders = true;
+    state.publicTrackerError = "";
+    render();
+    try {
+      const res = await rpcCall("getPublicOrders");
+      const raw = Array.isArray(res?.orders) ? res.orders : [];
+      state.publicOrders = raw
+        .map((o, i) => normalizeOrder(o, i, "Queued"))
+        .filter((o) => o.status !== "Paid");
+      state.publicTrackerStatus = "READY";
+      state.publicTrackerError = "";
+      state.publicOrdersUpdatedLabel = currentTimeLabel();
+      if (showFeedback) showToast(`Print board updated (${state.publicOrders.length} active)`);
+    } catch (e) {
+      const msg = String(e?.message || "Unable to reach print board");
+      const missingAction = /unknown action/i.test(msg);
+      state.publicTrackerStatus = missingAction ? "UNAVAILABLE" : "ERROR";
+      state.publicTrackerError = msg;
+      if (showFeedback) {
+        if (missingAction) {
+          showToast("getPublicOrders not live yet — redeploy Apps Script as a New version");
+        } else {
+          showToast(`Tracker refresh failed: ${msg}`);
+        }
+      }
+    } finally {
+      state.isLoadingPublicOrders = false;
       render();
     }
   }
@@ -2971,8 +3066,198 @@
     return `<div class="${cls}">${categoryEmoji(category)}</div>`;
   }
 
+  function renderOrderTrackerHtml() {
+    const activeSource = getTrackerOrders();
+    const isPreview = isTrackerUsingAdminPreview();
+    const stages = ["Queued", "Printing", "Complete", "Delivered"];
+    const shortLabels = { Queued: "Queued", Printing: "Printing", Complete: "Ready", Delivered: "Delivered" };
+    const flightTags = { Queued: "WAITING", Printing: "PRINTING", Complete: "READY", Delivered: "DELIVERED" };
+    const priority = { Printing: 0, Complete: 1, Queued: 2, Delivered: 3, Paid: 4 };
+    const colorMap = {
+      Queued: "#475569",
+      Printing: "#D97706",
+      Complete: "#2563EB",
+      Delivered: "#7C3AED"
+    };
+    const bgMap = {
+      Queued: "#F1F5F9",
+      Printing: "#FEF3C7",
+      Complete: "#DBEAFE",
+      Delivered: "#EDE9FE"
+    };
+
+    const counts = {
+      Queued: activeSource.filter((o) => o.status === "Queued").length,
+      Printing: activeSource.filter((o) => o.status === "Printing").length,
+      Complete: activeSource.filter((o) => o.status === "Complete").length,
+      Delivered: activeSource.filter((o) => o.status === "Delivered").length
+    };
+
+    const q = state.trackerSearch.trim().toLowerCase();
+    const filtered = activeSource
+      .filter((o) => {
+        const sOk = !state.trackerStatusFilter || o.status === state.trackerStatusFilter;
+        const req = extractPublicRequesterName(o).toLowerCase();
+        const qOk =
+          !q ||
+          o.name.toLowerCase().includes(q) ||
+          req.includes(q) ||
+          (o.category || "").toLowerCase().includes(q);
+        return sOk && qOk;
+      })
+      .sort((a, b) => (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || b.rowNumber - a.rowNumber);
+
+    const showUnavailable = !isPreview && state.publicTrackerStatus === "UNAVAILABLE" && activeSource.length === 0;
+    const showError = !isPreview && state.publicTrackerStatus === "ERROR" && activeSource.length === 0;
+    const showLoading = state.isLoadingPublicOrders && activeSource.length === 0 && !showUnavailable;
+
+    const cubeSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="m3 7 9 5 9-5"/><path d="M12 12v10"/></svg>`;
+    const stageSvg = {
+      Queued: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+      Printing: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 15h12v6H6z"/></svg>`,
+      Complete: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>`,
+      Delivered: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="5" width="14" height="11" rx="2"/><path d="M15 8h4l4 4v4h-8z"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg>`
+    };
+
+    const heroHtml = `
+      <div class="tracker-hero">
+        <div class="tracker-hero-layers" aria-hidden="true">
+          <svg viewBox="0 0 140 120" fill="none">
+            <rect x="34" y="-12" width="110" height="72" rx="16" stroke="rgba(255,255,255,0.10)" stroke-width="1.5" />
+            <rect x="48" y="4" width="96" height="62" rx="15" stroke="rgba(255,255,255,0.13)" stroke-width="1.5" />
+            <rect x="62" y="20" width="82" height="52" rx="14" stroke="rgba(255,255,255,0.16)" stroke-width="1.5" />
+          </svg>
+        </div>
+        <div class="tracker-hero-top">
+          <div style="flex:1;min-width:0;">
+            <div class="tracker-live-row">
+              <span class="tracker-live-dot ${isPreview ? "preview" : ""}"></span>
+              <span class="tracker-live-label">${isPreview ? "ADMIN PREVIEW" : "LIVE PRINT QUEUE"}</span>
+            </div>
+            <div class="tracker-hero-title">Live Print Board</div>
+            <div class="tracker-hero-sub">Live status of pending 3D prints${state.publicOrdersUpdatedLabel && !isPreview ? ` • ${esc(state.publicOrdersUpdatedLabel)}` : ""}</div>
+          </div>
+          <div class="tracker-hero-plane" aria-hidden="true">${cubeSvg}</div>
+        </div>
+        <div class="tracker-stat-grid">
+          <div class="tracker-stat"><div class="tracker-stat-num queued">${counts.Queued}</div><div class="tracker-stat-lbl">QUEUED</div></div>
+          <div class="tracker-stat"><div class="tracker-stat-num printing">${counts.Printing}</div><div class="tracker-stat-lbl">PRINTING</div></div>
+          <div class="tracker-stat"><div class="tracker-stat-num ready">${counts.Complete}</div><div class="tracker-stat-lbl">READY</div></div>
+          <div class="tracker-stat"><div class="tracker-stat-num deliv">${counts.Delivered}</div><div class="tracker-stat-lbl">DELIV.</div></div>
+        </div>
+      </div>
+    `;
+
+    const previewBanner = isPreview
+      ? `<div class="tracker-preview-banner">Admin preview — add <strong>getPublicOrders</strong> to your Google Apps Script so all customers see this live board.</div>`
+      : "";
+
+    let bodyHtml = "";
+    if (showLoading) {
+      bodyHtml = `<div class="card tracker-state-card"><div class="spinner"></div><div class="muted" style="font-weight:600;">Loading live print queue…</div></div>`;
+    } else if (showUnavailable || showError) {
+      bodyHtml = `
+        <div class="card tracker-state-card">
+          <div class="tracker-state-icon">${showError ? "☁" : cubeSvg}</div>
+          <div style="font-size:16px;font-weight:800;color:var(--text);">${showError ? "Could not load print board" : "Live Print Board Not Connected"}</div>
+          <div class="muted" style="font-size:13.5px;max-width:340px;">${esc(showError ? state.publicTrackerError || "Check your connection and try again." : "Add the getPublicOrders action to your Google Apps Script to display live pending order statuses to all customers.")}</div>
+          <button type="button" class="btn btn-primary" id="trackerRetryBtn" style="margin-top:6px;" ${state.isLoadingPublicOrders ? "disabled" : ""}>${state.isLoadingPublicOrders ? "Checking…" : "↻ Refresh Board"}</button>
+        </div>
+      `;
+    } else {
+      const filtersHtml = `
+        <div class="stack-sm">
+          <div class="input-wrap">
+            <input id="trackerSearchInput" class="input with-clear" type="search" placeholder="Search item or your name…" value="${esc(state.trackerSearch)}" />
+            ${state.trackerSearch ? `<button type="button" class="clear-btn" id="clearTrackerSearch" aria-label="Clear search">×</button>` : ""}
+          </div>
+          <div class="chip-row">
+            <button type="button" class="chip ${!state.trackerStatusFilter ? "active" : ""}" data-tracker-status="">All (${activeSource.length})</button>
+            ${stages.map((st) => `<button type="button" class="chip ${state.trackerStatusFilter === st ? "active" : ""}" data-tracker-status="${st}">${shortLabels[st]} (${counts[st]})</button>`).join("")}
+          </div>
+        </div>
+      `;
+
+      const cardsHtml =
+        filtered.length === 0
+          ? `<div class="card tracker-state-card">
+               <div class="tracker-state-icon">${cubeSvg}</div>
+               <div style="font-size:16px;font-weight:800;">${!q && !state.trackerStatusFilter ? "All clear!" : "No matching prints"}</div>
+               <div class="muted" style="font-size:13.5px;">${!q && !state.trackerStatusFilter ? "No pending 3D prints in the queue right now." : "Try clearing your search or status filter."}</div>
+             </div>`
+          : filtered
+              .map((o) => {
+                const imgSrc = safeUrl(resolveOrderPhotoUrl(o));
+                const requester = extractPublicRequesterName(o);
+                const colorTag = extractRequestedColorTag(o);
+                const isCustom = isCustomRequestOrder(o);
+                const activeIdx = Math.max(0, stages.indexOf(o.status));
+                const accent = colorMap[o.status] || "#145365";
+                const bg = bgMap[o.status] || "#F1F5F9";
+                const pct = activeIdx === 0 ? 0 : (activeIdx / (stages.length - 1)) * 100;
+
+                return `
+                  <div class="tracker-card ${o.status === "Printing" ? "is-printing" : ""}">
+                    <div class="tracker-card-img ${isCustom && imgSrc ? "custom-bg" : ""}">
+                      ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(o.name)}" class="${isCustom ? "fit" : ""}" loading="lazy" />` : `<span class="gallery-placeholder">${categoryEmoji(o.category)}</span>`}
+                      ${o.category ? `<span class="tracker-cat-pill">${esc(o.category)}</span>` : ""}
+                      ${o.qty > 1 ? `<span class="tracker-qty-pill">×${o.qty}</span>` : ""}
+                    </div>
+                    <div class="tracker-card-body">
+                      <div class="tracker-title-row">
+                        <div class="tracker-item-title">${esc(o.name || "3D Print Order")}</div>
+                        <span class="tracker-flight-pill" style="background:${bg};color:${accent};">${flightTags[o.status] || esc(o.status.toUpperCase())}</span>
+                      </div>
+                      <div class="tracker-requester-row">
+                        <span class="tracker-person-icon" aria-hidden="true">👤</span>
+                        <span class="tracker-requester-name">${esc(requester)}</span>
+                        ${colorTag ? `<span class="tracker-color-pill">${esc(colorTag)}</span>` : ""}
+                        ${o.date ? `<span class="tracker-date-tag">${esc(o.date)}</span>` : ""}
+                      </div>
+                      <div class="tracker-progress-box">
+                        <div class="tracker-track-line-wrap">
+                          <div class="tracker-track-dashed"></div>
+                          <div class="tracker-track-solid" style="width:${pct}%;background:${accent};"></div>
+                          <div class="tracker-nodes-row">
+                            ${stages
+                              .map((st, idx) => {
+                                const done = idx < activeIdx;
+                                const curr = idx === activeIdx;
+                                const cls = curr ? "current" : done ? "done" : "";
+                                const style = curr || done ? `background:${accent};border-color:${accent};` : "";
+                                return `<span class="tracker-node ${cls}" style="${style}">${curr ? (stageSvg[st] || "•") : done ? "✓" : ""}</span>`;
+                              })
+                              .join("")}
+                          </div>
+                        </div>
+                        <div class="tracker-labels-row">
+                          ${stages
+                            .map((st, idx) => {
+                              const curr = idx === activeIdx;
+                              const done = idx < activeIdx;
+                              const style = curr ? `color:${accent};font-weight:800;` : done ? "color:var(--text);font-weight:600;" : "";
+                              return `<span style="${style}">${shortLabels[st]}</span>`;
+                            })
+                            .join("")}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("");
+
+      bodyHtml = `${filtersHtml}<div class="stack-md" style="margin-top:4px;">${cardsHtml}</div>`;
+    }
+
+    return `<div class="stack-md">${heroHtml}${previewBanner}${bodyHtml}</div>`;
+  }
+
   function renderOrderEntry() {
     const isAdmin = state.appMode === "ADMIN_DASHBOARD";
+    const activeTab = isAdmin
+      ? state.isGalleryMode ? "GALLERY" : "REVIEW"
+      : state.customerViewTab || (state.isGalleryMode ? "GALLERY" : "REVIEW");
     const cats = getCategories();
     const term = state.itemSearch.trim().toLowerCase();
     const filtered = state.items.filter((it) => {
@@ -2984,14 +3269,20 @@
       return catOk && qOk;
     });
     const units = cartTotalUnits();
+    const trackerCount = getTrackerOrders().length;
 
     let html = `
-      <div class="mode-switcher">
-        <button type="button" class="mode-tab ${state.isGalleryMode ? "active" : ""}" id="tabGallery">Visual Gallery</button>
-        <button type="button" class="mode-tab ${!state.isGalleryMode ? "active" : ""}" id="tabForm">${isAdmin ? "Order Form" : "Review"}${units > 0 ? ` (${units})` : ""}</button>
+      <div class="mode-switcher ${!isAdmin ? "three-col" : ""}">
+        <button type="button" class="mode-tab ${activeTab === "GALLERY" ? "active" : ""}" id="tabGallery">${isAdmin ? "Visual Gallery" : "Gallery"}</button>
+        <button type="button" class="mode-tab ${activeTab === "REVIEW" ? "active" : ""}" id="tabForm">${isAdmin ? "Order Form" : "Review"}${units > 0 ? ` (${units})` : ""}</button>
+        ${
+          !isAdmin
+            ? `<button type="button" class="mode-tab ${activeTab === "TRACKER" ? "active" : ""}" id="tabTracker" style="display:inline-flex;align-items:center;justify-content:center;gap:5px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="m3 7 9 5 9-5"/><path d="M12 12v10"/></svg>Tracker${trackerCount > 0 ? ` (${trackerCount})` : ""}</button>`
+            : ""
+        }
       </div>
       ${
-        !isAdmin
+        !isAdmin && activeTab !== "TRACKER"
           ? `<button type="button" class="custom-req-banner" id="openCustomRequestBtn">
               <span class="custom-req-icon" aria-hidden="true">✨</span>
               <span class="flex-1" style="text-align:left;">
@@ -3004,7 +3295,9 @@
       }
     `;
 
-    if (state.isGalleryMode) {
+    if (activeTab === "TRACKER") {
+      html += renderOrderTrackerHtml();
+    } else if (activeTab === "GALLERY") {
       const qtyByName = new Map();
       state.cart.forEach((c) => {
         qtyByName.set(c.itemName, (qtyByName.get(c.itemName) || 0) + c.qty);
@@ -3381,8 +3674,27 @@
     mainContent.innerHTML = html;
 
     // Bind events
-    document.getElementById("tabGallery").onclick = () => { state.isGalleryMode = true; render(); };
-    document.getElementById("tabForm").onclick = () => { state.isGalleryMode = false; render(); };
+    document.getElementById("tabGallery").onclick = () => {
+      state.isGalleryMode = true;
+      state.customerViewTab = "GALLERY";
+      render();
+    };
+    document.getElementById("tabForm").onclick = () => {
+      state.isGalleryMode = false;
+      state.customerViewTab = "REVIEW";
+      render();
+    };
+    const tabTrackerEl = document.getElementById("tabTracker");
+    if (tabTrackerEl) {
+      tabTrackerEl.onclick = () => {
+        state.isGalleryMode = false;
+        state.customerViewTab = "TRACKER";
+        render();
+        if (!state.isLoadingPublicOrders && state.publicTrackerStatus !== "READY") {
+          refreshPublicOrders(false);
+        }
+      };
+    }
     const customReqBtn = document.getElementById("openCustomRequestBtn");
     if (customReqBtn) customReqBtn.onclick = openCustomRequestModal;
 
@@ -3394,7 +3706,29 @@
       };
     });
 
-    if (state.isGalleryMode) {
+    if (activeTab === "TRACKER") {
+      const retryBtn = document.getElementById("trackerRetryBtn");
+      if (retryBtn) retryBtn.onclick = () => refreshPublicOrders(true);
+      const ts = document.getElementById("trackerSearchInput");
+      if (ts) {
+        ts.oninput = (e) => {
+          state.trackerSearch = e.target.value;
+          const pos = ts.selectionStart;
+          render();
+          const next = document.getElementById("trackerSearchInput");
+          if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+        };
+      }
+      const clrTs = document.getElementById("clearTrackerSearch");
+      if (clrTs) clrTs.onclick = () => { state.trackerSearch = ""; render(); };
+      mainContent.querySelectorAll("[data-tracker-status]").forEach((btn) => {
+        btn.onclick = () => {
+          const val = btn.dataset.trackerStatus || null;
+          state.trackerStatusFilter = state.trackerStatusFilter === val ? null : val;
+          render();
+        };
+      });
+    } else if (activeTab === "GALLERY") {
       const gs = document.getElementById("gallerySearch");
       if (gs) {
         gs.oninput = (e) => {
@@ -4500,7 +4834,7 @@
       };
     }
     const tc = document.getElementById("toCustomerBtn");
-    if (tc) tc.onclick = () => { state.appMode = "CUSTOMER_ORDER"; state.isGalleryMode = true; render(); };
+    if (tc) tc.onclick = () => { state.appMode = "CUSTOMER_ORDER"; state.isGalleryMode = true; state.customerViewTab = "GALLERY"; render(); };
     const la = document.getElementById("lockAdminBtn");
     if (la) la.onclick = () => lockAdmin(true);
   }
@@ -4509,7 +4843,11 @@
     const isAdmin = state.appMode === "ADMIN_DASHBOARD";
     const isLock = state.appMode === "ADMIN_LOCK";
     const showOrderView = state.appMode === "CUSTOMER_ORDER" || (isAdmin && state.activeTab === "NEW_ORDER");
-    const showFloatingCart = showOrderView && state.isGalleryMode && state.cart.length > 0;
+    const showFloatingCart =
+      showOrderView &&
+      state.isGalleryMode &&
+      (isAdmin || state.customerViewTab === "GALLERY") &&
+      state.cart.length > 0;
 
     headerTitle.textContent = state.appMode === "CUSTOMER_ORDER" ? "Crea3D — Order" : "Crea3D — Admin";
     headerSubtitle.textContent = isAdmin ? "Workshop Control" : "3D Print Studio";
@@ -4569,6 +4907,7 @@
     customerViewHeaderBtn.onclick = () => {
       state.appMode = "CUSTOMER_ORDER";
       state.isGalleryMode = true;
+      state.customerViewTab = "GALLERY";
       if (savedCustomerName && !state.orderNote.trim()) {
         state.orderNote = savedCustomerName;
       }
