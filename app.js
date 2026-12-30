@@ -12,7 +12,8 @@
     approvedOrders: "crea3d_approved_orders_v1",
     savedCart: "crea3d_saved_cart_v1",
     customerName: "crea3d_customer_name_v1",
-    categoryOrder: "crea3d_category_order_v1"
+    categoryOrder: "crea3d_category_order_v1",
+    publicOrders: "crea3d_public_orders_v1"
   };
 
   const NEW_ORDER_TAG = "[NEW]";
@@ -181,6 +182,7 @@
   let activeMutations = 0;
   let pendingSubmissions = 0;
   let isFetching = false;
+  let hasFetchedPublicOrdersLive = false;
   const justAddedTimers = new Map();
   const justAddedItems = new Set();
   let savedCustomerName = loadSavedCustomerName();
@@ -253,7 +255,7 @@
       .replace(/'/g, "&#39;");
   }
 
-  function safeUrl(url) {
+  function safeUrl(url, width = 600) {
     const raw = String(url ?? "").trim();
     if (!raw) return "";
     if (raw.startsWith("data:image/")) {
@@ -264,7 +266,8 @@
         raw.match(/\/d\/([a-zA-Z0-9_-]{10,})/) ||
         raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
       if (driveMatch) {
-        return `https://drive.google.com/thumbnail?id=${driveMatch[1]}&sz=w600`;
+        const w = Math.max(80, Math.min(1200, Math.round(Number(width) || 600)));
+        return `https://drive.google.com/thumbnail?id=${driveMatch[1]}&sz=w${w}`;
       }
     }
     if (/^https?:\/\//i.test(raw)) {
@@ -769,7 +772,10 @@
 
   function saveCatalogCache(items) {
     try {
-      localStorage.setItem(STORAGE_KEYS.catalog, JSON.stringify(items));
+      const serialized = JSON.stringify(items);
+      if (localStorage.getItem(STORAGE_KEYS.catalog) !== serialized) {
+        localStorage.setItem(STORAGE_KEYS.catalog, serialized);
+      }
     } catch (_) {}
   }
 
@@ -779,6 +785,50 @@
       return raw ? JSON.parse(raw).map(normalizeItem) : [];
     } catch (_) {
       return [];
+    }
+  }
+
+  function savePublicOrdersCache(orders) {
+    try {
+      const serialized = JSON.stringify(orders || []);
+      if (localStorage.getItem(STORAGE_KEYS.publicOrders) !== serialized) {
+        localStorage.setItem(STORAGE_KEYS.publicOrders, serialized);
+      }
+    } catch (_) {}
+  }
+
+  function loadPublicOrdersCache() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.publicOrders);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((o, i) => normalizeOrder(o, i, "Queued")).filter((o) => o.status !== "Paid")
+        : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function dataSignature(val) {
+    try {
+      return JSON.stringify(val);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  async function consumeCatalogPreload() {
+    if (window.__crea3dPreloadUrl !== API_URL || !window.__crea3dCatalogPreload) {
+      return null;
+    }
+    const pending = window.__crea3dCatalogPreload;
+    window.__crea3dCatalogPreload = null;
+    try {
+      const res = await pending;
+      return res && typeof res === "object" ? res : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -915,16 +965,45 @@
     );
   }
 
+  let catalogLookupCache = { itemsRef: null, byExact: new Map(), byStem: new Map(), entries: [] };
+
+  function getCatalogLookup() {
+    if (catalogLookupCache.itemsRef === state.items) return catalogLookupCache;
+    const byExact = new Map();
+    const byStem = new Map();
+    const entries = [];
+    for (let i = 0; i < state.items.length; i++) {
+      const it = state.items[i];
+      const exactKey = normalizeItemKey(it.name);
+      const stemKey = stemItemKey(exactKey);
+      if (exactKey) {
+        let arr = byExact.get(exactKey);
+        if (!arr) { arr = []; byExact.set(exactKey, arr); }
+        arr.push(it);
+      }
+      if (stemKey) {
+        let arr = byStem.get(stemKey);
+        if (!arr) { arr = []; byStem.set(stemKey, arr); }
+        arr.push(it);
+      }
+      const words = new Set(stemKey.split(" ").filter((w) => w.length >= 2));
+      entries.push({ item: it, words });
+    }
+    catalogLookupCache = { itemsRef: state.items, byExact, byStem, entries };
+    return catalogLookupCache;
+  }
+
   function findCatalogItem(order) {
     const normOrder = normalizeItemKey(order?.name);
     if (!normOrder) return null;
+    const lookup = getCatalogLookup();
     const normCat = String(order?.category || "").trim().toLowerCase();
     const qty = Number(order?.qty || 1);
     const price = Number(order?.price || 0);
     const unitPrice = qty > 0 ? price / qty : price;
 
     const pickBest = (candidates) => {
-      if (!candidates.length) return null;
+      if (!candidates || !candidates.length) return null;
       if (candidates.length === 1) return candidates[0];
       const byCat = normCat
         ? candidates.filter((it) => String(it.category || "").trim().toLowerCase() === normCat)
@@ -939,25 +1018,26 @@
       return finalPool.reduce((best, cur) => (cur.name.length < best.name.length ? cur : best));
     };
 
-    // 1. Exact name match
-    const exact = state.items.filter((it) => normalizeItemKey(it.name) === normOrder);
-    const exactPick = pickBest(exact);
+    // 1. Exact name match (O(1))
+    const exactPick = pickBest(lookup.byExact.get(normOrder));
     if (exactPick) return exactPick;
 
-    // 2. Singular/plural stemmed match (e.g. "Eggs" -> "Egg")
+    // 2. Singular/plural stemmed match (O(1), e.g. "Eggs" -> "Egg")
     const stemmedOrder = stemItemKey(normOrder);
-    const stemmed = state.items.filter((it) => stemItemKey(it.name) === stemmedOrder);
-    const stemPick = pickBest(stemmed);
+    const stemPick = pickBest(lookup.byStem.get(stemmedOrder));
     if (stemPick) return stemPick;
 
     // 3. Word-level match for renamed/expanded catalog entries (e.g. "Pooh" -> "pooh standing")
     if (normOrder.length >= 3) {
       const orderWords = stemmedOrder.split(" ").filter((w) => w.length >= 2);
       if (orderWords.length > 0) {
-        const containing = state.items.filter((it) => {
-          const itemWords = new Set(stemItemKey(it.name).split(" ").filter((w) => w.length >= 2));
-          return orderWords.every((w) => itemWords.has(w));
-        });
+        const containing = [];
+        for (let i = 0; i < lookup.entries.length; i++) {
+          const entry = lookup.entries[i];
+          if (orderWords.every((w) => entry.words.has(w))) {
+            containing.push(entry.item);
+          }
+        }
         const containPick = pickBest(containing);
         if (containPick) return containPick;
       }
@@ -1116,7 +1196,8 @@
       ? positiveTiers.reduce((best, cur) => (cur.marginPct > best.marginPct ? cur : best)).key
       : null;
 
-    const imgSrc = safeUrl(item.photoUrl);
+    const imgSrc = safeUrl(item.photoUrl, 240);
+    const fullImgSrc = safeUrl(item.photoUrl, 800);
     const isUploading = uploadingPhotoRowNumber === item.rowNumber;
 
     modalBackdrop.classList.remove("lightbox-mode");
@@ -1130,7 +1211,7 @@
         <div class="sheet-hero-thumb${imgSrc ? " tappable" : ""}" id="sheetHeroThumb"${imgSrc ? ' role="button" tabindex="0" aria-label="Enlarge photo"' : ""}>
           ${
             imgSrc
-              ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" />`
+              ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" decoding="async" />`
               : `<span style="font-size:34px;">${categoryEmoji(item.category)}</span>`
           }
         </div>
@@ -1234,7 +1315,7 @@
     const closeBtn = modalCard.querySelector("#sheetCloseBtn");
     const photoBtn = modalCard.querySelector("#sheetUpdatePhotoBtn");
     if (heroThumb && imgSrc) {
-      const openBig = () => openBreakdownPhotoOverlay(imgSrc, item.name);
+      const openBig = () => openBreakdownPhotoOverlay(fullImgSrc || imgSrc, item.name);
       heroThumb.onclick = openBig;
       heroThumb.onkeydown = (e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -1255,7 +1336,8 @@
   }
 
   function openPhotoPreview(item) {
-    const imgSrc = safeUrl(item.photoUrl);
+    const imgSrc = safeUrl(item.photoUrl, 400);
+    const hiResSrc = safeUrl(item.photoUrl, 800);
     const isAdmin = state.appMode === "ADMIN_DASHBOARD";
     const estTime = formatEstimatedBuildTime(item.time);
     const inCart = state.cart
@@ -1268,7 +1350,7 @@
       <div class="lightbox-media" id="lbMedia">
         ${
           imgSrc
-            ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" class="lightbox-img" id="lbImg" />`
+            ? `<img src="${esc(imgSrc)}" alt="${esc(item.name)}" class="lightbox-img" id="lbImg" decoding="async" />`
             : `<span class="gallery-placeholder" style="font-size:64px;">${categoryEmoji(item.category)}</span>`
         }
         <span id="lbCartBadge" class="cart-badge-pill lightbox-badge${inCart > 0 ? "" : " hidden"}">${inCart} in order</span>
@@ -1393,6 +1475,17 @@
           lastTap = now;
         }
       });
+
+      if (hiResSrc && hiResSrc !== imgSrc) {
+        const hiImg = new Image();
+        hiImg.decoding = "async";
+        hiImg.onload = () => {
+          if (modalCard.contains(imgEl) && imgEl.getAttribute("src") === imgSrc) {
+            imgEl.src = hiResSrc;
+          }
+        };
+        hiImg.src = hiResSrc;
+      }
     }
   }
 
@@ -1402,7 +1495,7 @@
   }
 
   function openOrderPhotoOverlay(photoUrl, title, subtitle = "") {
-    const src = safeUrl(photoUrl);
+    const src = safeUrl(photoUrl, 800);
     if (!src) return;
     closeOrderPhotoOverlay();
     const overlay = document.createElement("div");
@@ -2016,9 +2109,12 @@
   async function syncCurrentMode(showFeedback = true) {
     if (isFetching) return;
     isFetching = true;
+    const wasEmpty = state.items.length === 0;
+    let shouldRender = wasEmpty;
     updateSyncFlags();
     try {
       if (state.appMode === "ADMIN_DASHBOARD" && sessionPassword) {
+        const beforeSig = dataSignature([state.items, state.orders, state.pastSales, state.categoryOrder]);
         const res = await rpcCall("getAdminData", { password: sessionPassword });
         const snap = normalizeSnapshot(res);
         if (activeMutations === 0) {
@@ -2031,12 +2127,20 @@
           state.items = snap.items;
           state.orders = snap.orders;
           state.pastSales = snap.pastSales;
+          const afterSig = dataSignature([state.items, state.orders, state.pastSales, state.categoryOrder]);
+          if (afterSig !== beforeSig || state.isUpdatingFromCache) shouldRender = true;
         }
         lastSyncMs = Date.now();
         state.lastSyncedLabel = currentTimeLabel();
+        if (!shouldRender) {
+          const cap = mainContent.querySelector(".sync-caption");
+          if (cap) cap.textContent = `Live Google Sheet synced at ${state.lastSyncedLabel}`;
+        }
         if (showFeedback) showToast("Synced with Google Sheet");
       } else {
-        const res = await rpcCall("getPublicCatalog");
+        const beforeSig = dataSignature([state.items, state.categoryOrder]);
+        const preloaded = !showFeedback ? await consumeCatalogPreload() : null;
+        const res = preloaded || (await rpcCall("getPublicCatalog"));
         const hasCatField = Boolean(res && Object.prototype.hasOwnProperty.call(res, "categoryOrder"));
         const effectiveOrder = hasCatField ? cleanCategoryOrder(res.categoryOrder) : state.categoryOrder;
         if (hasCatField) saveCategoryOrderCache(effectiveOrder);
@@ -2047,6 +2151,8 @@
         enrichCartWithCatalog(state.cart, items);
         saveCatalogCache(items);
         lastSyncMs = Date.now();
+        const afterSig = dataSignature([state.items, state.categoryOrder]);
+        if (afterSig !== beforeSig) shouldRender = true;
         if (state.customerViewTab === "TRACKER") {
           await refreshPublicOrders(showFeedback);
         } else if (showFeedback) {
@@ -2060,30 +2166,46 @@
     } finally {
       isFetching = false;
       updateSyncFlags();
-      render();
+      if (shouldRender) render();
     }
   }
 
   async function refreshPublicOrders(showFeedback = true) {
     if (state.isLoadingPublicOrders) return;
+    const hadVisible = getTrackerOrders().length > 0;
+    const beforeSig = dataSignature(state.publicOrders);
+    const prevStatus = state.publicTrackerStatus;
+    let shouldRender = !hadVisible;
     state.isLoadingPublicOrders = true;
     state.publicTrackerError = "";
-    render();
+    if (!hadVisible) render();
     try {
       const res = await rpcCall("getPublicOrders");
       const raw = Array.isArray(res?.orders) ? res.orders : [];
-      state.publicOrders = raw
+      const nextOrders = raw
         .map((o, i) => normalizeOrder(o, i, "Queued"))
         .filter((o) => o.status !== "Paid");
+      state.publicOrders = nextOrders;
+      savePublicOrdersCache(nextOrders);
+      hasFetchedPublicOrdersLive = true;
       state.publicTrackerStatus = "READY";
       state.publicTrackerError = "";
       state.publicOrdersUpdatedLabel = currentTimeLabel();
+      if (dataSignature(nextOrders) !== beforeSig || prevStatus !== "READY") {
+        shouldRender = true;
+      } else {
+        const sub = mainContent.querySelector(".tracker-hero-sub");
+        if (sub) sub.textContent = `Live status of pending 3D prints • ${state.publicOrdersUpdatedLabel}`;
+      }
       if (showFeedback) showToast(`Print board updated (${state.publicOrders.length} active)`);
     } catch (e) {
       const msg = String(e?.message || "Unable to reach print board");
       const missingAction = /unknown action/i.test(msg);
-      state.publicTrackerStatus = missingAction ? "UNAVAILABLE" : "ERROR";
-      state.publicTrackerError = msg;
+      if (!hadVisible) {
+        state.publicTrackerStatus = missingAction ? "UNAVAILABLE" : "ERROR";
+        state.publicTrackerError = msg;
+        shouldRender = true;
+      }
       if (showFeedback) {
         if (missingAction) {
           showToast("getPublicOrders not live yet — redeploy Apps Script as a New version");
@@ -2093,7 +2215,7 @@
       }
     } finally {
       state.isLoadingPublicOrders = false;
-      render();
+      if (shouldRender) render();
     }
   }
 
@@ -2219,6 +2341,102 @@
 
   // ---------- Order Actions ----------
 
+  function updateFloatingCartBarUi() {
+    const isAdmin = state.appMode === "ADMIN_DASHBOARD";
+    const showOrderView = state.appMode === "CUSTOMER_ORDER" || (isAdmin && state.activeTab === "NEW_ORDER");
+    const showFloatingCart =
+      showOrderView &&
+      state.isGalleryMode &&
+      (isAdmin || state.customerViewTab === "GALLERY") &&
+      state.cart.length > 0;
+
+    mainContent.classList.toggle("with-floating-cart", showFloatingCart);
+    floatingCartBar.classList.toggle("hidden", !showFloatingCart);
+    floatingCartBar.classList.toggle("with-nav", isAdmin);
+
+    const units = cartTotalUnits();
+    const tabForm = document.getElementById("tabForm");
+    if (tabForm) {
+      tabForm.textContent = `${isAdmin ? "Order Form" : "Review"}${units > 0 ? ` (${units})` : ""}`;
+    }
+    if (isAdmin && badgeCart) {
+      badgeCart.textContent = units > 99 ? "99+" : units;
+      badgeCart.classList.toggle("hidden", units === 0);
+    }
+
+    if (showFloatingCart) {
+      floatingCartBar.innerHTML = `
+        <div>
+          <div class="bold" style="font-size:14px;">${units} ${units === 1 ? "item" : "items"} in order</div>
+          <div class="small notranslate" translate="no" style="opacity:0.86;">${money(cartTotalAmount())}</div>
+        </div>
+        <button type="button" class="btn btn-orange btn-sm" id="reviewOrderFloatBtn">Review Order →</button>
+      `;
+      document.getElementById("reviewOrderFloatBtn").onclick = () => {
+        state.isGalleryMode = false;
+        state.customerViewTab = "REVIEW";
+        render();
+      };
+    }
+  }
+
+  function patchGalleryCardUi(itemName) {
+    const grid = mainContent.querySelector(".gallery-grid");
+    if (!grid) return false;
+    const inCart = state.cart
+      .filter((c) => c.itemName === itemName)
+      .reduce((sum, c) => sum + c.qty, 0);
+    const isFlashing = justAddedItems.has(itemName);
+    let patchedAny = false;
+
+    grid.querySelectorAll(".gallery-card").forEach((card) => {
+      if (card.dataset.itemName !== itemName) return;
+      patchedAny = true;
+      const item = card.__item;
+      const imgBox = card.querySelector(".gallery-img-box");
+      if (imgBox) {
+        let badge = imgBox.querySelector(".cart-badge-pill");
+        if (inCart > 0) {
+          if (!badge) {
+            badge = document.createElement("span");
+            imgBox.appendChild(badge);
+          }
+          badge.className = `cart-badge-pill${isFlashing ? " badge-pop" : ""}`;
+          badge.textContent = `${inCart} in order`;
+        } else if (badge) {
+          badge.remove();
+        }
+      }
+      const actions = card.querySelector(".gallery-actions");
+      if (actions) {
+        const idx = card.dataset.cardIdx ?? "0";
+        if (isFlashing) {
+          actions.innerHTML = `<button type="button" class="btn btn-sm flex-1 gallery-add-btn added-flash" data-quick-idx="${idx}">✓ Added!</button>`;
+        } else if (inCart > 0) {
+          actions.innerHTML = `
+            <div class="gallery-stepper">
+              <button type="button" class="gallery-step-btn" data-gallery-dec="${idx}" aria-label="Remove one ${esc(itemName)}">−</button>
+              <span class="gallery-step-count">${inCart} in order</span>
+              <button type="button" class="gallery-step-btn plus" data-quick-idx="${idx}" aria-label="Add one more ${esc(itemName)}">+</button>
+            </div>`;
+        } else {
+          actions.innerHTML = `<button type="button" class="btn btn-orange-soft btn-sm flex-1 gallery-add-btn" data-quick-idx="${idx}">+ Add</button>`;
+        }
+        if (item) {
+          actions.querySelectorAll("[data-quick-idx]").forEach((el) => {
+            el.onclick = () => quickAddToCart(item);
+          });
+          actions.querySelectorAll("[data-gallery-dec]").forEach((el) => {
+            el.onclick = () => decrementGalleryItem(item);
+          });
+        }
+      }
+    });
+
+    updateFloatingCartBarUi();
+    return patchedAny;
+  }
+
   function flashAddedFeedback(itemName) {
     justAddedItems.add(itemName);
     const prev = justAddedTimers.get(itemName);
@@ -2226,7 +2444,9 @@
     const t = setTimeout(() => {
       justAddedItems.delete(itemName);
       justAddedTimers.delete(itemName);
-      if (state.isGalleryMode) render();
+      if (state.isGalleryMode && !patchGalleryCardUi(itemName)) {
+        render();
+      }
     }, 1050);
     justAddedTimers.set(itemName, t);
   }
@@ -2260,7 +2480,9 @@
     persistCart(state.cart);
     flashAddedFeedback(item.name);
     showToast(`Added "${item.name}" to order`);
-    render();
+    if (!patchGalleryCardUi(item.name)) {
+      render();
+    }
   }
 
   function decrementGalleryItem(item) {
@@ -2270,7 +2492,9 @@
         c.qty -= 1;
         if (c.qty <= 0) state.cart.splice(i, 1);
         persistCart(state.cart);
-        render();
+        if (!patchGalleryCardUi(item.name)) {
+          render();
+        }
         return;
       }
     }
@@ -3138,10 +3362,10 @@
   // ---------- Rendering Helpers ----------
 
   function thumbHtml(photoUrl, category, alt, small = false) {
-    const src = safeUrl(photoUrl);
+    const src = safeUrl(photoUrl, 200);
     const cls = small ? "thumb sm" : "thumb";
     if (src) {
-      return `<div class="${cls}"><img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" /></div>`;
+      return `<div class="${cls}"><img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" /></div>`;
     }
     return `<div class="${cls}">${categoryEmoji(category)}</div>`;
   }
@@ -3266,8 +3490,9 @@
                <div class="muted" style="font-size:13.5px;">${!q && !state.trackerStatusFilter ? "No pending 3D prints in the queue right now." : "Try clearing your search or status filter."}</div>
              </div>`
           : filtered
-              .map((o) => {
-                const imgSrc = safeUrl(resolveOrderPhotoUrl(o));
+              .map((o, idx) => {
+                const imgSrc = safeUrl(resolveOrderPhotoUrl(o), 400);
+                const imgLoadAttr = idx < 3 ? 'loading="eager" fetchpriority="high" decoding="async"' : 'loading="lazy" decoding="async"';
                 const requester = extractPublicRequesterName(o);
                 const colorTag = extractRequestedColorTag(o);
                 const isCustom = isCustomRequestOrder(o);
@@ -3279,7 +3504,7 @@
                 return `
                   <div class="tracker-card ${o.status === "Printing" ? "is-printing" : ""}">
                     <div class="tracker-card-img ${isCustom && imgSrc ? "custom-bg" : ""}">
-                      ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(o.name)}" class="${isCustom ? "fit" : ""}" loading="lazy" />` : `<span class="gallery-placeholder">${categoryEmoji(o.category)}</span>`}
+                      ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(o.name)}" class="${isCustom ? "fit" : ""}" ${imgLoadAttr} />` : `<span class="gallery-placeholder">${categoryEmoji(o.category)}</span>`}
                       ${o.category ? `<span class="tracker-cat-pill">${esc(o.category)}</span>` : ""}
                       ${o.qty > 1 ? `<span class="tracker-qty-pill">×${o.qty}</span>` : ""}
                     </div>
@@ -3394,11 +3619,28 @@
           </div>
           ${
             filtered.length === 0
-              ? `<div class="card empty-state">${state.items.length === 0 ? "Loading catalog from Google Sheet…" : "No matching items found."}</div>`
+              ? state.items.length === 0 && state.isSyncing
+                ? `<div class="gallery-grid" aria-busy="true" aria-label="Loading catalog">
+                    ${Array.from({ length: 6 })
+                      .map(
+                        () => `
+                      <div class="gallery-card skeleton-card">
+                        <div class="gallery-img-box skeleton-shimmer"></div>
+                        <div class="gallery-body">
+                          <div class="skeleton-line w-75 skeleton-shimmer"></div>
+                          <div class="skeleton-line w-45 skeleton-shimmer"></div>
+                          <div class="skeleton-btn skeleton-shimmer"></div>
+                        </div>
+                      </div>`
+                      )
+                      .join("")}
+                  </div>`
+                : `<div class="card empty-state">${state.items.length === 0 ? "Loading catalog from Google Sheet…" : "No matching items found."}</div>`
               : `<div class="gallery-grid">
                   ${filtered
                     .map((it, idx) => {
-                      const imgSrc = safeUrl(it.photoUrl);
+                      const imgSrc = safeUrl(it.photoUrl, 400);
+                      const imgLoadAttr = idx < 6 ? 'loading="eager" fetchpriority="high" decoding="async"' : 'loading="lazy" decoding="async"';
                       const inCart = qtyByName.get(it.name) || 0;
                       const isFlashing = justAddedItems.has(it.name);
                       const estTime = formatEstimatedBuildTime(it.time);
@@ -3406,9 +3648,9 @@
                       if (it.size) specParts.push(it.size);
                       if (estTime) specParts.push(`Est. ${estTime}`);
                       return `
-                        <div class="gallery-card">
+                        <div class="gallery-card" data-item-name="${esc(it.name)}" data-card-idx="${idx}">
                           <div class="gallery-img-box" data-pick-idx="${idx}">
-                            ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(it.name)}" loading="lazy" />` : `<span class="gallery-placeholder">${categoryEmoji(it.category)}</span>`}
+                            ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(it.name)}" ${imgLoadAttr} />` : `<span class="gallery-placeholder">${categoryEmoji(it.category)}</span>`}
                             <span class="price-badge notranslate" translate="no">${money(it.price)}</span>
                             ${imgSrc ? `<span class="not-actual-size-badge">${esc(getNotActualSizeText())}</span>` : ""}
                             ${inCart > 0 ? `<span class="cart-badge-pill${isFlashing ? " badge-pop" : ""}">${inCart} in order</span>` : ""}
@@ -3770,7 +4012,10 @@
         state.isGalleryMode = false;
         state.customerViewTab = "TRACKER";
         render();
-        if (!state.isLoadingPublicOrders && state.publicTrackerStatus !== "READY") {
+        if (
+          !state.isLoadingPublicOrders &&
+          (!hasFetchedPublicOrdersLive || state.publicTrackerStatus !== "READY")
+        ) {
           refreshPublicOrders(false);
         }
       };
@@ -3822,6 +4067,9 @@
       const clr = document.getElementById("clearGallerySearch");
       if (clr) clr.onclick = () => { state.itemSearch = ""; render(); };
 
+      mainContent.querySelectorAll(".gallery-card[data-card-idx]").forEach((card) => {
+        card.__item = filtered[Number(card.dataset.cardIdx)] || null;
+      });
       mainContent.querySelectorAll("[data-pick-idx]").forEach((el) => {
         el.onclick = () => {
           const it = filtered[Number(el.dataset.pickIdx)];
@@ -5148,6 +5396,7 @@
       `;
       document.getElementById("reviewOrderFloatBtn").onclick = () => {
         state.isGalleryMode = false;
+        state.customerViewTab = "REVIEW";
         render();
       };
     }
@@ -5199,11 +5448,12 @@
       }
     } else {
       suppressNextAutoLock = false;
+      const minIntervalMs = state.appMode === "ADMIN_DASHBOARD" ? 10000 : 30000;
       if (
         state.appMode !== "ADMIN_LOCK" &&
         !state.isSyncing &&
         activeMutations === 0 &&
-        Date.now() - lastSyncMs > 5000
+        Date.now() - lastSyncMs > minIntervalMs
       ) {
         syncCurrentMode(false);
       }
@@ -5220,9 +5470,14 @@
     });
   }
 
-  // Boot with cached catalog & category order instantly, then refresh live
+  // Boot with cached catalog, category order, and tracker instantly, then refresh live
   state.categoryOrder = loadCategoryOrderCache();
   state.items = sortItemsByCategoryOrder(loadCatalogCache(), state.categoryOrder);
-  render();
+  const cachedPublicOrders = loadPublicOrdersCache();
+  if (cachedPublicOrders.length > 0) {
+    state.publicOrders = cachedPublicOrders;
+    state.publicTrackerStatus = "READY";
+  }
   syncCurrentMode(false);
+  render();
 })();

@@ -11,16 +11,56 @@
   <meta name="apple-mobile-web-app-title" content="Crea3D" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#145365" />
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="manifest" href="./manifest.json" />
 
-  <!-- Fonts matching Android Crea3D -->
+  <!-- Preconnect to live data & Drive thumbnail origins to cut TLS latency -->
+  <link rel="preconnect" href="https://script.google.com" crossorigin />
+  <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin />
+  <link rel="preconnect" href="https://drive.google.com" />
+  <link rel="preconnect" href="https://lh3.googleusercontent.com" />
+
+  <!-- Fonts matching Android Crea3D (non-render-blocking so first paint is instant) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap"
+    rel="stylesheet"
+    media="print"
+    onload="this.media='all'"
+  />
+  <noscript>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  </noscript>
 
   <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Kick off public catalog fetch immediately in parallel with CSS/JS download & parse -->
+  <script>
+    (function () {
+      var u = "https://script.google.com/macros/s/AKfycbwZPw8mBRlTYUOD8ipa_pZzssYPitmNPBvyRWyEsbbxloI2yeU6RKL5k1BZPNQaLDyA/exec";
+      window.__crea3dPreloadUrl = u;
+      try {
+        window.__crea3dCatalogPreload = fetch(u, {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+          body: '{"action":"getPublicCatalog"}',
+          redirect: "follow"
+        })
+          .then(function (r) { return r.ok ? r.text() : null; })
+          .then(function (t) {
+            if (!t) return null;
+            var root = JSON.parse(t);
+            return root && root.ok ? root.result : null;
+          })
+          .catch(function () { return null; });
+      } catch (_) {
+        window.__crea3dCatalogPreload = null;
+      }
+    })();
+  </script>
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -28,7 +68,7 @@
     <header class="top-header">
       <div class="header-inner">
         <div class="brand-group">
-          <img src="./apple-touch-icon.png" alt="Crea3D" class="brand-logo" />
+          <img src="./apple-touch-icon.png" alt="Crea3D" class="brand-logo" width="38" height="38" decoding="async" />
           <div class="brand-text">
             <h1 id="headerTitle">Crea3D — Order</h1>
             <span id="headerSubtitle">3D Print Studio</span>
@@ -117,6 +157,6 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js" defer></script>
 </body>
 </html>

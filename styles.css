@@ -2872,3 +2872,48 @@ button {
   border-top: 1px solid var(--border);
 }
 
+/* Performance: skip layout/paint work for off-screen cards */
+.gallery-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 268px;
+}
+
+.tracker-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+.db-item-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 78px;
+}
+
+/* Cold-start gallery skeleton shimmer */
+.skeleton-card {
+  pointer-events: none;
+  content-visibility: visible;
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #e7eef2 25%, #f3f7f9 50%, #e7eef2 75%);
+  background-size: 200% 100%;
+  animation: skeletonSweep 1.25s ease-in-out infinite;
+}
+
+.skeleton-line {
+  height: 12px;
+  border-radius: 6px;
+}
+
+.skeleton-line.w-75 { width: 75%; }
+.skeleton-line.w-45 { width: 45%; height: 10px; }
+.skeleton-btn {
+  height: 36px;
+  border-radius: 10px;
+  margin-top: 4px;
+}
+
+@keyframes skeletonSweep {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
