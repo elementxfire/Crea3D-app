@@ -11,7 +11,8 @@
     autoLock: "crea3d_auto_lock_v1",
     approvedOrders: "crea3d_approved_orders_v1",
     savedCart: "crea3d_saved_cart_v1",
-    customerName: "crea3d_customer_name_v1"
+    customerName: "crea3d_customer_name_v1",
+    categoryOrder: "crea3d_category_order_v1"
   };
 
   const NEW_ORDER_TAG = "[NEW]";
@@ -128,6 +129,7 @@
     autoLockOnExit: localStorage.getItem(STORAGE_KEYS.autoLock) === "1",
 
     items: [],
+    categoryOrder: [],
     orders: [],
     pastSales: [],
 
@@ -676,7 +678,63 @@
     };
   }
 
+  function cleanCategoryOrder(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    raw.forEach((entry) => {
+      const trimmed = String(entry || "").trim();
+      if (!trimmed || trimmed.toLowerCase() === "all") return;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(trimmed);
+      }
+    });
+    return out;
+  }
+
+  function sortItemsByCategoryOrder(items, categoryOrder) {
+    if (!Array.isArray(items) || items.length <= 1 || !Array.isArray(categoryOrder) || !categoryOrder.length) {
+      return Array.isArray(items) ? items : [];
+    }
+    const rank = new Map();
+    categoryOrder.forEach((cat, idx) => {
+      const key = String(cat || "").trim().toLowerCase();
+      if (key && !rank.has(key)) rank.set(key, idx);
+    });
+    return items
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => {
+        const ra = rank.has(String(a.item.category || "").trim().toLowerCase())
+          ? rank.get(String(a.item.category || "").trim().toLowerCase())
+          : 999999;
+        const rb = rank.has(String(b.item.category || "").trim().toLowerCase())
+          ? rank.get(String(b.item.category || "").trim().toLowerCase())
+          : 999999;
+        return ra - rb || a.idx - b.idx;
+      })
+      .map((x) => x.item);
+  }
+
+  function saveCategoryOrderCache(order) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.categoryOrder, JSON.stringify(cleanCategoryOrder(order)));
+    } catch (_) {}
+  }
+
+  function loadCategoryOrderCache() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.categoryOrder);
+      return raw ? cleanCategoryOrder(JSON.parse(raw)) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
   function normalizeSnapshot(obj) {
+    const hasCategoryOrderField = Boolean(obj && Object.prototype.hasOwnProperty.call(obj, "categoryOrder"));
+    const categoryOrder = hasCategoryOrderField ? cleanCategoryOrder(obj.categoryOrder) : [];
     return {
       items: Array.isArray(obj?.items) ? obj.items.map(normalizeItem) : [],
       orders: Array.isArray(obj?.orders)
@@ -684,7 +742,9 @@
         : [],
       pastSales: Array.isArray(obj?.pastSales)
         ? obj.pastSales.map((o, i) => normalizeOrder(o, i, "Paid"))
-        : []
+        : [],
+      categoryOrder,
+      hasCategoryOrderField
     };
   }
 
@@ -692,6 +752,9 @@
     try {
       localStorage.setItem(STORAGE_KEYS.admin, JSON.stringify(snap));
       localStorage.setItem(STORAGE_KEYS.catalog, JSON.stringify(snap.items));
+      if (snap?.hasCategoryOrderField || (Array.isArray(snap?.categoryOrder) && snap.categoryOrder.length)) {
+        saveCategoryOrderCache(snap.categoryOrder);
+      }
     } catch (_) {}
   }
 
@@ -1959,8 +2022,12 @@
         const res = await rpcCall("getAdminData", { password: sessionPassword });
         const snap = normalizeSnapshot(res);
         if (activeMutations === 0) {
+          const effectiveOrder = snap.hasCategoryOrderField ? snap.categoryOrder : state.categoryOrder;
+          snap.items = sortItemsByCategoryOrder(snap.items, effectiveOrder);
+          snap.categoryOrder = effectiveOrder;
           lastServerSnapshot = snap;
           saveAdminCache(snap);
+          state.categoryOrder = effectiveOrder;
           state.items = snap.items;
           state.orders = snap.orders;
           state.pastSales = snap.pastSales;
@@ -1970,7 +2037,12 @@
         if (showFeedback) showToast("Synced with Google Sheet");
       } else {
         const res = await rpcCall("getPublicCatalog");
-        const items = Array.isArray(res?.items) ? res.items.map(normalizeItem) : [];
+        const hasCatField = Boolean(res && Object.prototype.hasOwnProperty.call(res, "categoryOrder"));
+        const effectiveOrder = hasCatField ? cleanCategoryOrder(res.categoryOrder) : state.categoryOrder;
+        if (hasCatField) saveCategoryOrderCache(effectiveOrder);
+        const rawItems = Array.isArray(res?.items) ? res.items.map(normalizeItem) : [];
+        const items = sortItemsByCategoryOrder(rawItems, effectiveOrder);
+        state.categoryOrder = effectiveOrder;
         state.items = items;
         enrichCartWithCatalog(state.cart, items);
         saveCatalogCache(items);
@@ -2059,8 +2131,12 @@
         if (res && res.ok) {
           const fresh = normalizeSnapshot(res.data || {});
           if (state.appMode === "ADMIN_DASHBOARD" && activeMutations === 0) {
+            const effectiveOrder = fresh.hasCategoryOrderField ? fresh.categoryOrder : state.categoryOrder;
+            fresh.items = sortItemsByCategoryOrder(fresh.items, effectiveOrder);
+            fresh.categoryOrder = effectiveOrder;
             lastServerSnapshot = fresh;
             saveAdminCache(fresh);
+            state.categoryOrder = effectiveOrder;
             state.items = fresh.items;
             state.orders = fresh.orders;
             state.pastSales = fresh.pastSales;
@@ -2095,10 +2171,14 @@
       const res = await rpcCall("unlockAdminApp", { password: attempt });
       if (res && res.ok) {
         const snap = normalizeSnapshot(res.data || {});
+        const effectiveOrder = snap.hasCategoryOrderField ? snap.categoryOrder : state.categoryOrder;
+        snap.items = sortItemsByCategoryOrder(snap.items, effectiveOrder);
+        snap.categoryOrder = effectiveOrder;
         sessionPassword = attempt;
         localStorage.setItem(STORAGE_KEYS.pwdHash, attemptHash);
         lastServerSnapshot = snap;
         saveAdminCache(snap);
+        state.categoryOrder = effectiveOrder;
         state.items = snap.items;
         state.orders = snap.orders;
         state.pastSales = snap.pastSales;
@@ -4569,8 +4649,178 @@
     });
   }
 
+  function openCategoryOrderSheet() {
+    const initialCategories = getCategories().filter((c) => c !== "All");
+    if (initialCategories.length < 2) {
+      showToast("Need at least 2 categories to reorder.");
+      return;
+    }
+    const counts = new Map();
+    state.items.forEach((it) => {
+      counts.set(it.category, (counts.get(it.category) || 0) + 1);
+    });
+    const sheetDefault = [];
+    const seenDefault = new Set();
+    state.items
+      .slice()
+      .sort((a, b) => (a.rowNumber || 0) - (b.rowNumber || 0))
+      .forEach((it) => {
+        if (it.category && !seenDefault.has(it.category)) {
+          seenDefault.add(it.category);
+          sheetDefault.push(it.category);
+        }
+      });
+
+    let draft = initialCategories.slice();
+    let isSaving = false;
+
+    const renderSheet = (el) => {
+      const hasChanges = draft.join("||") !== initialCategories.join("||");
+      el.innerHTML = `
+        <div class="cat-order-sheet">
+          <div class="cat-order-header">
+            <div class="cat-order-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+            </div>
+            <div style="flex:1;min-width:0;">
+              <h3 style="margin:0;font-size:18px;">Category Order</h3>
+              <p class="muted small" style="margin:2px 0 0;">Move whole categories up, down, or to the end. Customers on Android and web will see this exact order.</p>
+            </div>
+          </div>
+          <div class="cat-order-list">
+            ${draft
+              .map((cat, idx) => {
+                const count = counts.get(cat) || 0;
+                const upDisabled = idx === 0 || isSaving ? "disabled" : "";
+                const downDisabled = idx === draft.length - 1 || isSaving ? "disabled" : "";
+                return `
+                <div class="cat-order-row">
+                  <span class="cat-order-pos ${idx === 0 ? "first" : ""}">${idx + 1}</span>
+                  <div class="cat-order-meta">
+                    <div class="cat-order-name">${esc(categoryEmoji(cat))} ${esc(cat)}</div>
+                    <div class="muted" style="font-size:11px;">${count} item${count === 1 ? "" : "s"}</div>
+                  </div>
+                  <div class="cat-order-actions">
+                    <button type="button" class="cat-order-btn" data-cat-up="${idx}" aria-label="Move ${esc(cat)} up" ${upDisabled}>▲</button>
+                    <button type="button" class="cat-order-btn" data-cat-down="${idx}" aria-label="Move ${esc(cat)} down" ${downDisabled}>▼</button>
+                    <button type="button" class="cat-order-btn" data-cat-bottom="${idx}" aria-label="Move ${esc(cat)} to bottom" title="Move to bottom" ${downDisabled}>⤓</button>
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+          <div class="cat-order-footer">
+            <button type="button" class="btn btn-text" id="catOrderReset" ${isSaving ? "disabled" : ""}>↺ Sheet Order</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn btn-text" id="catOrderCancel" ${isSaving ? "disabled" : ""}>Cancel</button>
+              <button type="button" class="btn btn-primary" id="catOrderSave" ${isSaving || !hasChanges ? "disabled" : ""}>${isSaving ? "Saving…" : "Save Order"}</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      el.querySelectorAll("[data-cat-up]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.catUp);
+          if (i > 0) {
+            const moved = draft.splice(i, 1)[0];
+            draft.splice(i - 1, 0, moved);
+            renderSheet(el);
+          }
+        };
+      });
+      el.querySelectorAll("[data-cat-down]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.catDown);
+          if (i < draft.length - 1) {
+            const moved = draft.splice(i, 1)[0];
+            draft.splice(i + 1, 0, moved);
+            renderSheet(el);
+          }
+        };
+      });
+      el.querySelectorAll("[data-cat-bottom]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.catBottom);
+          if (i < draft.length - 1) {
+            const moved = draft.splice(i, 1)[0];
+            draft.push(moved);
+            renderSheet(el);
+          }
+        };
+      });
+      const resetBtn = el.querySelector("#catOrderReset");
+      if (resetBtn) {
+        resetBtn.onclick = () => {
+          draft = sheetDefault.slice();
+          renderSheet(el);
+        };
+      }
+      const cancelBtn = el.querySelector("#catOrderCancel");
+      if (cancelBtn) cancelBtn.onclick = () => closeModal();
+
+      const saveBtn = el.querySelector("#catOrderSave");
+      if (saveBtn) {
+        saveBtn.onclick = async () => {
+          if (!sessionPassword) {
+            showToast("Unlock Admin to save category order.");
+            return;
+          }
+          isSaving = true;
+          renderSheet(el);
+          try {
+            const res = await rpcCall("saveCategoryOrder", {
+              password: sessionPassword,
+              categoryOrder: cleanCategoryOrder(draft)
+            });
+            const savedOrder = Array.isArray(res?.categoryOrder)
+              ? cleanCategoryOrder(res.categoryOrder)
+              : cleanCategoryOrder(draft);
+            const sortedItems = sortItemsByCategoryOrder(
+              state.items.slice().sort((a, b) => (a.rowNumber || 0) - (b.rowNumber || 0)),
+              savedOrder
+            );
+            state.categoryOrder = savedOrder;
+            state.items = sortedItems;
+            saveCategoryOrderCache(savedOrder);
+            const updatedSnap = {
+              items: sortedItems,
+              orders: state.orders,
+              pastSales: state.pastSales,
+              categoryOrder: savedOrder,
+              hasCategoryOrderField: true
+            };
+            lastServerSnapshot = updatedSnap;
+            saveAdminCache(updatedSnap);
+            closeModal();
+            showToast("Category order saved!");
+            render();
+          } catch (e) {
+            isSaving = false;
+            renderSheet(el);
+            const msg = String(e?.message || "");
+            if (/unknown action|saveCategoryOrder/i.test(msg)) {
+              showToast("Add saveCategoryOrder to your Apps Script and redeploy to save across all devices.");
+            } else {
+              showToast(`Could not save order: ${msg || "Check connection"}`);
+            }
+          }
+        };
+      }
+    };
+
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalBackdrop.classList.add("sheet-mode");
+    modalCard.classList.remove("lightbox-card", "custom-req-modal");
+    modalCard.classList.add("sheet-card");
+    inspectedDbRowNumber = null;
+    renderSheet(modalCard);
+    modalBackdrop.classList.remove("hidden");
+  }
+
   function renderDatabase() {
     const cats = getCategories();
+    const reorderableCount = cats.filter((c) => c !== "All").length;
     const q = state.dbSearch.trim().toLowerCase();
     const visible = state.items.filter((it) => {
       const catOk = state.dbCategory === "All" || it.category === state.dbCategory;
@@ -4580,11 +4830,19 @@
 
     mainContent.innerHTML = `
       <div class="stack-md">
-        <div class="row-between">
-          <div>
+        <div class="row-between" style="gap:10px;align-items:center;">
+          <div style="flex:1;min-width:0;">
             <h2 style="font-size:20px;color:var(--teal);">Master Item Database</h2>
             <div class="muted small">${state.items.length} items synced from Google Sheet</div>
           </div>
+          ${
+            reorderableCount > 1
+              ? `<button type="button" class="btn btn-outline btn-sm" id="reorderCategoriesBtn" style="min-height:42px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">
+                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+                   Order
+                 </button>`
+              : ""
+          }
         </div>
         <div class="input-wrap">
           <input id="dbSearch" class="input with-clear" type="search" placeholder="Search items or categories…" value="${esc(state.dbSearch)}" />
@@ -4614,6 +4872,9 @@
         }
       </div>
     `;
+
+    const reorderBtn = document.getElementById("reorderCategoriesBtn");
+    if (reorderBtn) reorderBtn.onclick = () => openCategoryOrderSheet();
 
     const ds = document.getElementById("dbSearch");
     if (ds) {
@@ -4959,8 +5220,9 @@
     });
   }
 
-  // Boot with cached catalog instantly, then refresh live
-  state.items = loadCatalogCache();
+  // Boot with cached catalog & category order instantly, then refresh live
+  state.categoryOrder = loadCategoryOrderCache();
+  state.items = sortItemsByCategoryOrder(loadCatalogCache(), state.categoryOrder);
   render();
   syncCurrentMode(false);
 })();
