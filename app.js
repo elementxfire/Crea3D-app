@@ -5780,6 +5780,22 @@
 
   // Register Service Worker for fast iOS/Web PWA startup (always check for latest sw.js)
   if ("serviceWorker" in navigator) {
+    const hadSwController = Boolean(navigator.serviceWorker.controller);
+    let reloadingForSwUpdate = false;
+
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadSwController || reloadingForSwUpdate) return;
+      const ae = document.activeElement;
+      const isTyping = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA");
+      const modalOpen = !modalBackdrop.classList.contains("hidden");
+      if (isTyping || modalOpen || activeMutations > 0) {
+        showToast("Update ready — reopen or refresh to apply");
+        return;
+      }
+      reloadingForSwUpdate = true;
+      window.location.reload();
+    });
+
     window.addEventListener("load", () => {
       navigator.serviceWorker
         .register("./sw.js", { updateViaCache: "none" })
