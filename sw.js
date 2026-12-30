@@ -1,4 +1,4 @@
-const CACHE_NAME = "crea3d-pwa-v27";
+const CACHE_NAME = "crea3d-pwa-v28";
 const IMAGE_CACHE_NAME = "crea3d-img-v1";
 const MAX_IMAGE_CACHE_ENTRIES = 150;
 

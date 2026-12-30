@@ -2917,3 +2917,48 @@ button {
   from { background-position: 200% 0; }
   to { background-position: -200% 0; }
 }
+
+/* Catalog Add / Edit Sheet */
+.cat-edit-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cat-edit-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cat-edit-profit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--paid-bg);
+  color: var(--paid-fg);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.cat-edit-profit-bar.loss {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.cat-edit-profit-bar.neutral {
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.cat-edit-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+

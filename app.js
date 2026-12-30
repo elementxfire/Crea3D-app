@@ -1294,9 +1294,9 @@
       </div>
 
       <div class="sheet-footer">
-        <button type="button" class="btn btn-outline" id="sheetCloseBtn">Close</button>
+        <button type="button" class="btn btn-outline" id="sheetEditItemBtn" ${isUploading ? "disabled" : ""}>✏️ Edit</button>
         <button type="button" class="btn btn-primary" id="sheetUpdatePhotoBtn" ${isUploading ? "disabled" : ""}>
-          ${isUploading ? "Uploading…" : "📷 Update Photo"}
+          ${isUploading ? "Uploading…" : "📷 Photo"}
         </button>
       </div>
     `;
@@ -1312,7 +1312,7 @@
 
     const heroThumb = modalCard.querySelector("#sheetHeroThumb");
     const closeIcon = modalCard.querySelector("#sheetCloseIcon");
-    const closeBtn = modalCard.querySelector("#sheetCloseBtn");
+    const editBtn = modalCard.querySelector("#sheetEditItemBtn");
     const photoBtn = modalCard.querySelector("#sheetUpdatePhotoBtn");
     if (heroThumb && imgSrc) {
       const openBig = () => openBreakdownPhotoOverlay(fullImgSrc || imgSrc, item.name);
@@ -1325,7 +1325,7 @@
       };
     }
     if (closeIcon) closeIcon.onclick = closeModal;
-    if (closeBtn) closeBtn.onclick = closeModal;
+    if (editBtn) editBtn.onclick = () => openCatalogItemEditorSheet(item);
     if (photoBtn) {
       photoBtn.onclick = () => {
         uploadTargetItem = item;
@@ -5066,6 +5066,318 @@
     modalBackdrop.classList.remove("hidden");
   }
 
+  function openCatalogItemEditorSheet(existingItem = null) {
+    const isEdit = Boolean(existingItem);
+    const existingCats = getCategories().filter((c) => c !== "All");
+    const defaultCat = existingItem?.category || (state.dbCategory !== "All" ? state.dbCategory : "");
+    let isSaving = false;
+    let confirmDelete = false;
+    let formError = "";
+
+    const draft = {
+      name: existingItem?.name || "",
+      category: defaultCat,
+      size: existingItem?.size || "",
+      grams: existingItem?.grams || "",
+      time: existingItem?.time || "",
+      cost: existingItem && existingItem.cost > 0 ? String(existingItem.cost) : "",
+      price: existingItem && existingItem.price > 0 ? String(existingItem.price) : "",
+      amigo: existingItem && existingItem.amigo > 0 ? String(existingItem.amigo) : "",
+      regular: existingItem && existingItem.regular > 0 ? String(existingItem.regular) : ""
+    };
+
+    const profitPreviewHtml = () => {
+      const c = Math.max(0, num(draft.cost));
+      const p = Math.max(0, num(draft.price));
+      if (p <= 0) {
+        return `<div class="cat-edit-profit-bar neutral" id="catEditProfitBar"><span>Sale Profit Preview</span><span>Enter sale price</span></div>`;
+      }
+      const profit = p - c;
+      const pct = Math.round((profit / p) * 100);
+      const cls = profit < 0 ? "loss" : "";
+      const label = profit < 0 ? `Loss: -${money(Math.abs(profit))} (${pct}%)` : `Profit: +${money(profit)} (${pct}%)`;
+      return `<div class="cat-edit-profit-bar ${cls}" id="catEditProfitBar"><span>Sale Margin</span><span class="notranslate" translate="no">${label}</span></div>`;
+    };
+
+    const renderEditor = (el) => {
+      el.innerHTML = `
+        <div class="sheet-handle"></div>
+        <div class="row-between" style="align-items:center;margin-bottom:10px;">
+          <div>
+            <h2 style="font-size:20px;color:var(--teal);margin:0;">${isEdit ? "Edit Catalog Item" : "New Catalog Item"}</h2>
+            <div class="muted small">${isEdit ? `Row #${existingItem.rowNumber} in Google Sheet` : "Adds directly to your Database tab"}</div>
+          </div>
+          <button type="button" class="sheet-close-btn" id="catEditCloseBtn" aria-label="Close" ${isSaving ? "disabled" : ""}>×</button>
+        </div>
+
+        <form id="catEditForm" class="stack-sm">
+          <div>
+            <label class="field-label" for="catEditName">Item Name *</label>
+            <input id="catEditName" class="input" type="text" placeholder="e.g. Gengar Chibi" value="${esc(draft.name)}" ${isSaving ? "disabled" : ""} />
+          </div>
+
+          <div>
+            <label class="field-label" for="catEditCategory">Category *</label>
+            <input id="catEditCategory" class="input" type="text" placeholder="e.g. Pokemon, Keychains, Holiday" value="${esc(draft.category)}" ${isSaving ? "disabled" : ""} />
+            ${
+              existingCats.length > 0
+                ? `<div class="chip-row" style="margin-top:6px;">
+                    ${existingCats
+                      .map(
+                        (c) => `<button type="button" class="chip ${draft.category.trim().toLowerCase() === c.toLowerCase() ? "active" : ""}" data-pick-cat="${esc(c)}" ${isSaving ? "disabled" : ""}>${esc(c)}</button>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </div>
+
+          <div class="cat-edit-grid-3">
+            <div>
+              <label class="field-label" for="catEditSize">Size</label>
+              <input id="catEditSize" class="input" type="text" placeholder="8cm" value="${esc(draft.size)}" ${isSaving ? "disabled" : ""} />
+            </div>
+            <div>
+              <label class="field-label" for="catEditGrams">Grams</label>
+              <input id="catEditGrams" class="input" type="text" placeholder="45g" value="${esc(draft.grams)}" ${isSaving ? "disabled" : ""} />
+            </div>
+            <div>
+              <label class="field-label" for="catEditTime">Print Time</label>
+              <input id="catEditTime" class="input" type="text" placeholder="2h 30m" value="${esc(draft.time)}" ${isSaving ? "disabled" : ""} />
+            </div>
+          </div>
+
+          <div class="cat-edit-grid-2">
+            <div>
+              <label class="field-label" for="catEditCost">Your Cost ($)</label>
+              <input id="catEditCost" class="input" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" value="${esc(draft.cost)}" ${isSaving ? "disabled" : ""} />
+            </div>
+            <div>
+              <label class="field-label" for="catEditPrice">Sale Price ($)</label>
+              <input id="catEditPrice" class="input" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" value="${esc(draft.price)}" ${isSaving ? "disabled" : ""} />
+            </div>
+            <div>
+              <label class="field-label" for="catEditAmigo">Amigo ($)</label>
+              <input id="catEditAmigo" class="input" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" value="${esc(draft.amigo)}" ${isSaving ? "disabled" : ""} />
+            </div>
+            <div>
+              <label class="field-label" for="catEditRegular">Regular ($)</label>
+              <input id="catEditRegular" class="input" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" value="${esc(draft.regular)}" ${isSaving ? "disabled" : ""} />
+            </div>
+          </div>
+
+          ${profitPreviewHtml()}
+
+          ${formError ? `<div class="field-error">${esc(formError)}</div>` : ""}
+
+          ${
+            isEdit && confirmDelete
+              ? `<div class="card tight" style="background:var(--danger-bg);border-color:rgba(198,40,40,0.3);">
+                   <div class="bold small" style="color:var(--danger);">Delete "${esc(existingItem.name)}" from Google Sheet?</div>
+                   <div class="muted small" style="margin-top:2px;">This removes the catalog row permanently. Existing orders are untouched.</div>
+                   <div class="row" style="margin-top:8px;">
+                     <button type="button" class="btn btn-outline btn-sm flex-1" id="catDelCancelBtn" ${isSaving ? "disabled" : ""}>Cancel</button>
+                     <button type="button" class="btn btn-danger btn-sm flex-1" id="catDelConfirmBtn" ${isSaving ? "disabled" : ""}>${isSaving ? "Deleting…" : "Confirm Delete"}</button>
+                   </div>
+                 </div>`
+              : ""
+          }
+
+          <div class="cat-edit-footer">
+            ${
+              isEdit && !confirmDelete
+                ? `<button type="button" class="btn btn-danger btn-sm" id="catEditDeleteBtn" ${isSaving ? "disabled" : ""}>Delete</button>`
+                : ""
+            }
+            <button type="button" class="btn btn-outline" id="catEditCancelBtn" ${isSaving ? "disabled" : ""}>Cancel</button>
+            <button type="submit" class="btn btn-primary flex-1" id="catEditSaveBtn" ${isSaving ? "disabled" : ""}>
+              ${isSaving ? "Saving…" : isEdit ? "Save Changes" : "Add to Catalog"}
+            </button>
+          </div>
+        </form>
+      `;
+
+      const closeBtn = el.querySelector("#catEditCloseBtn");
+      const cancelBtn = el.querySelector("#catEditCancelBtn");
+      if (closeBtn) closeBtn.onclick = () => { if (!isSaving) closeModal(); };
+      if (cancelBtn) cancelBtn.onclick = () => { if (!isSaving) closeModal(); };
+
+      const bindField = (id, key, refreshProfit = false) => {
+        const input = el.querySelector(`#${id}`);
+        if (!input) return;
+        input.oninput = (e) => {
+          draft[key] = e.target.value;
+          if (formError && draft.name.trim()) {
+            formError = "";
+            const errEl = el.querySelector(".field-error");
+            if (errEl) errEl.remove();
+          }
+          if (refreshProfit) {
+            const bar = el.querySelector("#catEditProfitBar");
+            if (bar) bar.outerHTML = profitPreviewHtml();
+          }
+        };
+      };
+      bindField("catEditName", "name");
+      bindField("catEditCategory", "category");
+      bindField("catEditSize", "size");
+      bindField("catEditGrams", "grams");
+      bindField("catEditTime", "time");
+      bindField("catEditCost", "cost", true);
+      bindField("catEditPrice", "price", true);
+      bindField("catEditAmigo", "amigo");
+      bindField("catEditRegular", "regular");
+
+      el.querySelectorAll("[data-pick-cat]").forEach((chip) => {
+        chip.onclick = () => {
+          draft.category = chip.dataset.pickCat || "";
+          const catInput = el.querySelector("#catEditCategory");
+          if (catInput) catInput.value = draft.category;
+          el.querySelectorAll("[data-pick-cat]").forEach((c) => {
+            c.classList.toggle("active", (c.dataset.pickCat || "").toLowerCase() === draft.category.toLowerCase());
+          });
+        };
+      });
+
+      const delBtn = el.querySelector("#catEditDeleteBtn");
+      if (delBtn) {
+        delBtn.onclick = () => {
+          confirmDelete = true;
+          renderEditor(el);
+        };
+      }
+      const delCancelBtn = el.querySelector("#catDelCancelBtn");
+      if (delCancelBtn) {
+        delCancelBtn.onclick = () => {
+          confirmDelete = false;
+          renderEditor(el);
+        };
+      }
+      const delConfirmBtn = el.querySelector("#catDelConfirmBtn");
+      if (delConfirmBtn && isEdit) {
+        delConfirmBtn.onclick = async () => {
+          if (isSaving) return;
+          isSaving = true;
+          formError = "";
+          renderEditor(el);
+          activeMutations += 1;
+          updateSyncFlags();
+          try {
+            const res = await queueMutation(() =>
+              rpcCall("deleteCatalogItem", {
+                password: sessionPassword,
+                rowNumber: existingItem.rowNumber,
+                expectedName: existingItem.name
+              })
+            );
+            const snap = normalizeSnapshot(res);
+            const effectiveOrder = snap.hasCategoryOrderField ? snap.categoryOrder : state.categoryOrder;
+            snap.items = sortItemsByCategoryOrder(snap.items, effectiveOrder);
+            snap.categoryOrder = effectiveOrder;
+            lastServerSnapshot = snap;
+            saveAdminCache(snap);
+            state.categoryOrder = effectiveOrder;
+            state.items = snap.items;
+            state.orders = snap.orders;
+            state.pastSales = snap.pastSales;
+            lastSyncMs = Date.now();
+            closeModal();
+            render();
+            showToast(`Deleted "${existingItem.name}" from catalog`);
+          } catch (err) {
+            isSaving = false;
+            const msg = String(err?.message || "");
+            formError = /unknown action|deleteCatalogItem/i.test(msg)
+              ? "Update & redeploy your Apps Script (Code.gs) as a New version to enable Delete."
+              : msg || "Could not delete item.";
+            renderEditor(el);
+          } finally {
+            activeMutations = Math.max(0, activeMutations - 1);
+            updateSyncFlags();
+          }
+        };
+      }
+
+      const form = el.querySelector("#catEditForm");
+      if (form) {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          if (isSaving) return;
+          const cleanName = draft.name.trim();
+          const cleanCat = draft.category.trim() || "General";
+          if (!cleanName) {
+            formError = "Please enter an item name.";
+            renderEditor(el);
+            return;
+          }
+          const payloadItem = {
+            name: cleanName,
+            category: cleanCat,
+            size: draft.size.trim(),
+            grams: draft.grams.trim(),
+            time: draft.time.trim(),
+            cost: Math.max(0, num(draft.cost)),
+            amigo: Math.max(0, num(draft.amigo)),
+            regular: Math.max(0, num(draft.regular)),
+            price: Math.max(0, num(draft.price))
+          };
+          isSaving = true;
+          formError = "";
+          renderEditor(el);
+          activeMutations += 1;
+          updateSyncFlags();
+          try {
+            const action = isEdit ? "updateCatalogItem" : "addCatalogItem";
+            const params = isEdit
+              ? {
+                  password: sessionPassword,
+                  rowNumber: existingItem.rowNumber,
+                  expectedName: existingItem.name,
+                  item: payloadItem
+                }
+              : {
+                  password: sessionPassword,
+                  item: payloadItem
+                };
+            const res = await queueMutation(() => rpcCall(action, params));
+            const snap = normalizeSnapshot(res);
+            const effectiveOrder = snap.hasCategoryOrderField ? snap.categoryOrder : state.categoryOrder;
+            snap.items = sortItemsByCategoryOrder(snap.items, effectiveOrder);
+            snap.categoryOrder = effectiveOrder;
+            lastServerSnapshot = snap;
+            saveAdminCache(snap);
+            state.categoryOrder = effectiveOrder;
+            state.items = snap.items;
+            state.orders = snap.orders;
+            state.pastSales = snap.pastSales;
+            lastSyncMs = Date.now();
+            closeModal();
+            render();
+            showToast(isEdit ? `Updated "${cleanName}"!` : `Added "${cleanName}" to catalog!`);
+          } catch (err) {
+            isSaving = false;
+            const msg = String(err?.message || "");
+            formError = /unknown action|addCatalogItem|updateCatalogItem/i.test(msg)
+              ? "Update & redeploy your Apps Script (Code.gs) as a New version to enable Catalog Add/Edit."
+              : msg || "Could not save catalog item.";
+            renderEditor(el);
+          } finally {
+            activeMutations = Math.max(0, activeMutations - 1);
+            updateSyncFlags();
+          }
+        };
+      }
+    };
+
+    modalBackdrop.classList.remove("lightbox-mode");
+    modalBackdrop.classList.add("sheet-mode");
+    modalCard.classList.remove("lightbox-card", "custom-req-modal");
+    modalCard.classList.add("sheet-card");
+    inspectedDbRowNumber = null;
+    renderEditor(modalCard);
+    modalBackdrop.classList.remove("hidden");
+  }
+
   function renderDatabase() {
     const cats = getCategories();
     const reorderableCount = cats.filter((c) => c !== "All").length;
@@ -5078,19 +5390,22 @@
 
     mainContent.innerHTML = `
       <div class="stack-md">
-        <div class="row-between" style="gap:10px;align-items:center;">
+        <div class="row-between" style="gap:8px;align-items:center;">
           <div style="flex:1;min-width:0;">
             <h2 style="font-size:20px;color:var(--teal);">Master Item Database</h2>
             <div class="muted small">${state.items.length} items synced from Google Sheet</div>
           </div>
-          ${
-            reorderableCount > 1
-              ? `<button type="button" class="btn btn-outline btn-sm" id="reorderCategoriesBtn" style="min-height:42px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;">
-                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
-                   Order
-                 </button>`
-              : ""
-          }
+          <div class="row" style="gap:6px;flex-shrink:0;">
+            ${
+              reorderableCount > 1
+                ? `<button type="button" class="btn btn-outline btn-sm" id="reorderCategoriesBtn" style="min-height:42px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">
+                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+                     Order
+                   </button>`
+                : ""
+            }
+            <button type="button" class="btn btn-primary btn-sm" id="addCatalogItemBtn" style="min-height:42px;white-space:nowrap;">+ New</button>
+          </div>
         </div>
         <div class="input-wrap">
           <input id="dbSearch" class="input with-clear" type="search" placeholder="Search items or categories…" value="${esc(state.dbSearch)}" />
@@ -5110,7 +5425,7 @@
                   <div class="flex-1" style="min-width:0;">
                     <div class="bold">${esc(it.name)}</div>
                     <div class="muted small">${esc(it.category)} • ${money(it.price)}${it.grams ? ` • ${esc(it.grams)}` : ""}</div>
-                    <div class="muted" style="font-size:11px;margin-top:2px;">Tap for breakdown</div>
+                    <div class="muted" style="font-size:11px;margin-top:2px;">Tap to edit or view breakdown</div>
                   </div>
                   <button type="button" class="btn btn-outline btn-sm" data-upload-idx="${idx}">Set Photo</button>
                   <span class="db-chevron" aria-hidden="true">›</span>
@@ -5120,6 +5435,9 @@
         }
       </div>
     `;
+
+    const addItemBtn = document.getElementById("addCatalogItemBtn");
+    if (addItemBtn) addItemBtn.onclick = () => openCatalogItemEditorSheet(null);
 
     const reorderBtn = document.getElementById("reorderCategoriesBtn");
     if (reorderBtn) reorderBtn.onclick = () => openCategoryOrderSheet();
